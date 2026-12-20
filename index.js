@@ -4,6 +4,7 @@ import express from 'express';
 import cors from 'cors';
 import { connectDB } from './db/connectDB.js';
 import healthRoutes from './routes/health.routes.js';
+import productRoutes from './routes/product.routes.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -11,7 +12,7 @@ const PORT = process.env.PORT || 5000;
 // CORS configuration
 const allowedOrigins = [
   'http://localhost:3000',
-  'http://localhost:5000',
+  'https://pixelmart-pro.vercel.app',
   ...(process.env.CLIENT_URL
     ? process.env.CLIENT_URL.split(',').map((url) => url.trim()).filter(Boolean)
     : []),
@@ -39,8 +40,9 @@ app.get('/', (req, res) => {
   });
 });
 
-// Health check API
+// API routes
 app.use('/api/health', healthRoutes);
+app.use('/api/products', productRoutes);
 
 async function startServer() {
   try {

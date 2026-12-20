@@ -1,0 +1,212 @@
+import express from 'express';
+import { ObjectId } from 'mongodb';
+import { connectDB } from '../db/connectDB.js';
+
+const router = express.Router();
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * GET /api/products/featured
+ * Returns 8 approved featured products using MongoDB limit.
+ */
+router.get('/featured', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const products = await db
+      .collection('products')
+      .find({ status: 'Approved' })
+      .sort({ totalSales: -1, createdAt: -1 })
+      .limit(8)
+      .toArray();
+
+    return res.status(200).json({
+      success: true,
+      data: products,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch featured products',
+      error: error.message,
+    });
+  }
+});
+
+/**
+ * GET /api/products
+ * Public approved products with combined search, filters, sorting, and pagination.
+ */
+router.get('/', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const collection = db.collection('products');
+
+    const {
+      search = '',
+      category = '',
+      fileType = '',
+      minPrice = '',
+      maxPrice = '',
+      rating = '',
+      sort = 'newest',
+      page = '1',
+      limit = '9',
+    } = req.query;
+
+    const currentPage = Math.max(1, parseInt(page, 10) || 1);
+    const pageSize = Math.min(50, Math.max(1, parseInt(limit, 10) || 9));
+    const skip = (currentPage - 1) * pageSize;
+
+    const matchStage = { status: 'Approved' };
+
+    const trimmedSearch = String(search).trim();
+    if (trimmedSearch) {
+      const regex = new RegExp(escapeRegex(trimmedSearch), 'i');
+      matchStage.$or = [
+        { name: regex },
+        { shortDescription: regex },
+        { fullDescription: regex },
+        { tags: regex },
+        { category: regex },
+        { sellerName: regex },
+      ];
+    }
+
+    if (category && category !== 'All') {
+      matchStage.category = String(category).trim();
+    }
+
+    if (fileType && fileType !== 'All') {
+      matchStage.fileType = String(fileType).trim();
+    }
+
+    if (rating !== '' && !Number.isNaN(Number(rating))) {
+      const minRating = Number(rating);
+      if (minRating > 0) {
+        matchStage.rating = { $gte: minRating };
+      }
+    }
+
+    const priceFilter = {};
+    if (minPrice !== '' && !Number.isNaN(Number(minPrice))) {
+      priceFilter.$gte = Number(minPrice);
+    }
+    if (maxPrice !== '' && !Number.isNaN(Number(maxPrice))) {
+      priceFilter.$lte = Number(maxPrice);
+    }
+
+    let sortStage = { createdAt: -1 };
+    if (sort === 'price_asc') {
+      sortStage = { effectivePrice: 1, createdAt: -1 };
+    } else if (sort === 'price_desc') {
+      sortStage = { effectivePrice: -1, createdAt: -1 };
+    } else if (sort === 'popular') {
+      sortStage = { totalSales: -1, createdAt: -1 };
+    }
+
+    const pipeline = [
+      { $match: matchStage },
+      {
+        $addFields: {
+          effectivePrice: { $ifNull: ['$discountPrice', '$price'] },
+        },
+      },
+      ...(Object.keys(priceFilter).length > 0
+        ? [{ $match: { effectivePrice: priceFilter } }]
+        : []),
+      {
+        $facet: {
+          items: [
+            { $sort: sortStage },
+            { $skip: skip },
+            { $limit: pageSize },
+          ],
+          totalCount: [{ $count: 'count' }],
+        },
+      },
+    ];
+
+    const [facetResult, filterFacets] = await Promise.all([
+      collection.aggregate(pipeline).toArray(),
+      collection
+        .aggregate([
+          { $match: { status: 'Approved' } },
+          {
+            $group: {
+              _id: null,
+              categories: { $addToSet: '$category' },
+              fileTypes: { $addToSet: '$fileType' },
+            },
+          },
+        ])
+        .toArray(),
+    ]);
+
+    const items = facetResult[0]?.items || [];
+    const total = facetResult[0]?.totalCount?.[0]?.count || 0;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const categories = (filterFacets[0]?.categories || []).sort();
+    const fileTypes = (filterFacets[0]?.fileTypes || []).sort();
+
+    return res.status(200).json({
+      success: true,
+      data: items,
+      pagination: {
+        total,
+        page: currentPage,
+        limit: pageSize,
+        totalPages,
+      },
+      filters: {
+        categories,
+        fileTypes,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch products',
+      error: error.message,
+    });
+  }
+});
+
+/**
+ * GET /api/products/:id
+ * Returns a single approved product by ObjectId or slug.
+ */
+router.get('/:id', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const { id } = req.params;
+
+    const query = ObjectId.isValid(id)
+      ? { _id: new ObjectId(id), status: 'Approved' }
+      : { slug: id, status: 'Approved' };
+
+    const product = await db.collection('products').findOne(query);
+
+    if (!product) {
+      return res.status(404).json({
+        success: false,
+        message: 'Product not found',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: product,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch product details',
+      error: error.message,
+    });
+  }
+});
+
+export default router;
