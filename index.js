@@ -2,9 +2,12 @@ import { pathToFileURL } from 'node:url';
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
+import { toNodeHandler } from 'better-auth/node';
 import { connectDB } from './db/connectDB.js';
+import { getAuth } from './utils/auth.js';
 import healthRoutes from './routes/health.routes.js';
 import productRoutes from './routes/product.routes.js';
+import uploadRoutes from './routes/upload.routes.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -30,6 +33,17 @@ app.use(
     credentials: true,
   })
 );
+
+// Better Auth handler (mounted before express.json)
+app.all('/api/auth/*splat', async (req, res, next) => {
+  try {
+    const auth = await getAuth();
+    return toNodeHandler(auth)(req, res);
+  } catch (error) {
+    return next(error);
+  }
+});
+
 app.use(express.json());
 
 // Root route
@@ -43,6 +57,7 @@ app.get('/', (req, res) => {
 // API routes
 app.use('/api/health', healthRoutes);
 app.use('/api/products', productRoutes);
+app.use('/api/upload', uploadRoutes);
 
 async function startServer() {
   try {

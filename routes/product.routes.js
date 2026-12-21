@@ -151,7 +151,7 @@ router.get('/', async (req, res) => {
 
     const matchStage = { status: 'Approved' };
 
-    const trimmedSearch = String(search).trim();
+    const trimmedSearch = String(search).trim().slice(0, 100);
     if (trimmedSearch) {
       const regex = new RegExp(escapeRegex(trimmedSearch), 'i');
       matchStage.$or = [

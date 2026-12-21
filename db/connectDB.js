@@ -40,6 +40,10 @@ function getDB() {
   return db;
 }
 
+function getClient() {
+  return client;
+}
+
 /**
  * Pings MongoDB Atlas to check database health.
  * @returns {Promise<{ connected: boolean, message: string }>}
@@ -57,5 +61,6 @@ async function pingDB() {
 export {
   connectDB,
   getDB,
+  getClient,
   pingDB,
 };
