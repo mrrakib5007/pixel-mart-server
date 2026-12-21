@@ -4,14 +4,24 @@ import { connectDB } from '../db/connectDB.js';
 
 const router = express.Router();
 
+const MARKETPLACE_CATEGORIES = [
+  'Marketing & Sales',
+  'Software & Tools',
+  'AI & Design',
+  'VPN & Security',
+  'UI Kits & Templates',
+  'Developer Tools',
+  'Video & Media',
+  'E-Books & Guides',
+  'Graphics & Assets',
+  'Source Code',
+];
+
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * GET /api/products/featured
- * Returns 8 approved featured products using MongoDB limit.
- */
+// Featured Products API
 router.get('/featured', async (req, res) => {
   try {
     const db = await connectDB();
@@ -35,10 +45,38 @@ router.get('/featured', async (req, res) => {
   }
 });
 
-/**
- * GET /api/products
- * Public approved products with combined search, filters, sorting, and pagination.
- */
+// Product Categories & Counts API
+router.get('/categories', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const counts = await db
+      .collection('products')
+      .aggregate([
+        { $match: { status: 'Approved' } },
+        { $group: { _id: '$category', count: { $sum: 1 } } },
+      ])
+      .toArray();
+
+    const countMap = new Map(counts.map((item) => [item._id, item.count]));
+    const data = MARKETPLACE_CATEGORIES.map((name) => ({
+      name,
+      count: countMap.get(name) || 0,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      data,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch product categories',
+      error: error.message,
+    });
+  }
+});
+
+// Public Products API (search, filter, sort, pagination)
 router.get('/', async (req, res) => {
   try {
     const db = await connectDB();
@@ -148,7 +186,10 @@ router.get('/', async (req, res) => {
     const items = facetResult[0]?.items || [];
     const total = facetResult[0]?.totalCount?.[0]?.count || 0;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
-    const categories = (filterFacets[0]?.categories || []).sort();
+    const dbCategories = filterFacets[0]?.categories || [];
+    const categories = Array.from(
+      new Set([...MARKETPLACE_CATEGORIES, ...dbCategories])
+    ).sort();
     const fileTypes = (filterFacets[0]?.fileTypes || []).sort();
 
     return res.status(200).json({
@@ -174,10 +215,7 @@ router.get('/', async (req, res) => {
   }
 });
 
-/**
- * GET /api/products/:id
- * Returns a single approved product by ObjectId or slug.
- */
+// Product Details API
 router.get('/:id', async (req, res) => {
   try {
     const db = await connectDB();

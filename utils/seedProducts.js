@@ -5,7 +5,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'WA Sender Pro Marketing Automation Tool',
     slug: 'wa-sender-pro-marketing-tool',
-    category: 'Marketing Tools',
+    category: 'Marketing & Sales',
     shortDescription: 'Automated WhatsApp bulk messaging, contact importer, and campaign scheduler for businesses.',
     fullDescription: 'WA Sender Pro is a complete desktop marketing automation toolkit built for agencies and growing businesses. Includes smart delay controls, CSV/Excel contact import, personalized message variables, and campaign delivery reports.',
     thumbnail: 'https://i.ibb.co/FL3Gw2Hq/wa-sender-pro-marketing-tool.png',
@@ -26,7 +26,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'ChatGPT Plus & GPT-4o Pro Subscription (1 Year)',
     slug: 'ai-chatgpt-pro-subscription',
-    category: 'AI Subscriptions',
+    category: 'AI & Design',
     shortDescription: 'Priority access to GPT-4o, faster response speeds, data analysis, and custom GPT workflows.',
     fullDescription: 'Unlock full productivity with a verified 1-year ChatGPT Plus Pro subscription. Ideal for developers, content creators, and marketers needing priority access, advanced reasoning, and code generation.',
     thumbnail: 'https://i.ibb.co/JFHshHmb/ai-chatgpt-pro-subscription.png',
@@ -47,7 +47,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'Claude Pro AI Coding & Writing Suite',
     slug: 'claude-pro-ai-subscription',
-    category: 'AI Subscriptions',
+    category: 'AI & Design',
     shortDescription: 'Extended context window AI subscription for software engineering, research, and copywriting.',
     fullDescription: 'Get high-limit access to Claude Pro for complex codebase refactoring, technical documentation, and long-form content creation with Artifacts support.',
     thumbnail: 'https://i.ibb.co/HDmZMBZL/claude-pro-ai-subscription.png',
@@ -68,7 +68,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'Midjourney & AI Image Studio Pass',
     slug: 'midjourney-ai-studio-pass',
-    category: 'AI Subscriptions',
+    category: 'AI & Design',
     shortDescription: 'Generate photorealistic product mockups, illustrations, and brand visuals with fast GPU hours.',
     fullDescription: 'Creative AI image generation subscription pass tailored for UI designers, illustrators, and e-commerce brands. Includes prompt guide and commercial usage workflow.',
     thumbnail: 'https://i.ibb.co/PsqdLn70/midjourney-ai-studio-pass.png',
@@ -89,7 +89,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'Adobe Creative Cloud All Apps License (1 Year)',
     slug: 'adobe-creative-cloud-all-apps',
-    category: 'Design & Video',
+    category: 'Software & Tools',
     shortDescription: 'Official Creative Cloud access including Photoshop, Illustrator, Premiere Pro, and After Effects.',
     fullDescription: 'Full-suite Adobe Creative Cloud subscription with 100GB cloud storage, Adobe Fonts, and Firefly AI tools across desktop and iPad.',
     thumbnail: 'https://i.ibb.co/Pzt2bBt2/adobe-creative-cloud-all-apps.png',
@@ -110,7 +110,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'Wondershare Filmora Premium Video Editor License',
     slug: 'filmora-premium-video-editor',
-    category: 'Design & Video',
+    category: 'Software & Tools',
     shortDescription: 'AI-powered video editing license with 4K export, motion tracking, and royalty-free effects.',
     fullDescription: 'Create YouTube videos, reels, and commercial promos effortlessly with Filmora Premium. Includes AI smart cutout, auto-captions, and transitions pack.',
     thumbnail: 'https://i.ibb.co/mrGLR15G/filmora-premium-video-editor.png',
@@ -131,7 +131,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'CapCut Pro Desktop & Mobile Creator Pass',
     slug: 'capcut-pro-creator-pass',
-    category: 'Design & Video',
+    category: 'Video & Media',
     shortDescription: 'Unlock pro filters, auto-captions, background removal, and commercial music library.',
     fullDescription: 'Designed for short-form video creators and social media agencies. Export watermark-free 4K 60fps videos across desktop and mobile.',
     thumbnail: 'https://i.ibb.co/sJzmVYr4/capcut-pro-creator-pass.png',
@@ -236,7 +236,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'Canva Pro Team & Brand Kit Subscription',
     slug: 'canva-pro-team-subscription',
-    category: 'Design & Video',
+    category: 'AI & Design',
     shortDescription: 'Unlock 100M+ stock assets, Magic Resize, background remover, and shared brand kits.',
     fullDescription: 'Empower your design workflow with Canva Pro. Create social graphics, pitch decks, and marketing banners in minutes.',
     thumbnail: 'https://i.ibb.co/hJkTc36V/canva-pro-team-subscription.png',
@@ -257,7 +257,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'SaaSify Next.js 16 & Tailwind Starter Template',
     slug: 'saasify-nextjs-starter-template',
-    category: 'Website Templates',
+    category: 'UI Kits & Templates',
     shortDescription: 'Production-ready Next.js App Router SaaS landing page, pricing, and dashboard template.',
     fullDescription: 'Built with TypeScript, Tailwind CSS v4, and accessible components. Includes responsive navbar, hero, pricing tables, and SEO metadata setup.',
     thumbnail: 'https://i.ibb.co/wFRMJnQ3/saasify-nextjs-starter-template.png',
@@ -278,7 +278,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'Crestfolio Modern Agency & Portfolio Template',
     slug: 'crestfolio-agency-portfolio-template',
-    category: 'Website Templates',
+    category: 'UI Kits & Templates',
     shortDescription: 'Clean agency showcase, case studies, and contact workflow built for studios.',
     fullDescription: 'Showcase your creative agency or freelance work with smooth motion transitions, responsive grids, and fast Lighthouse scores.',
     thumbnail: 'https://i.ibb.co/F4JQykFW/crestfolio-agency-portfolio-template.png',
@@ -299,7 +299,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'FinFlow Complete Fintech Figma UI Kit',
     slug: 'finflow-fintech-figma-ui-kit',
-    category: 'UI Kits',
+    category: 'UI Kits & Templates',
     shortDescription: '120+ Auto-Layout banking, wallet, analytics, and checkout screens for Figma.',
     fullDescription: 'Designed with clean design tokens, reusable variants, and responsive mobile + desktop frames for modern fintech apps.',
     thumbnail: 'https://i.ibb.co/Ndc4Pt1M/finflow-fintech-figma-ui-kit.png',
@@ -320,7 +320,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'Dashora Admin & Analytics Figma UI System',
     slug: 'dashora-admin-figma-ui-system',
-    category: 'UI Kits',
+    category: 'UI Kits & Templates',
     shortDescription: 'Comprehensive SaaS dashboard components, charts, tables, and role-based layouts.',
     fullDescription: 'Speed up product design with Dashora UI System. Includes 90+ dashboard screens, 300+ components, and clean typography scale.',
     thumbnail: 'https://i.ibb.co/wrwwS9ps/dashora-admin-figma-ui-system.png',
@@ -341,7 +341,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'Multi-Vendor Express & MongoDB REST API Kit',
     slug: 'multi-vendor-express-api-kit',
-    category: 'Source Code',
+    category: 'Developer Tools',
     shortDescription: 'Modular Express.js backend with native MongoDB, RBAC middleware, and aggregation.',
     fullDescription: 'Clean ES6 Express boilerplate with role-based access control, pagination, filtering, and MongoDB Atlas aggregation pipelines.',
     thumbnail: 'https://i.ibb.co/7JVJNX1n/multi-vendor-express-api-kit.png',
@@ -383,7 +383,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'PixelPack 180+ Vector & 3D E-Commerce Icons',
     slug: 'pixelpack-3d-ecommerce-icons',
-    category: 'Graphics',
+    category: 'Graphics & Assets',
     shortDescription: 'Scalable SVG and high-res PNG icon bundle for SaaS, fintech, and marketplaces.',
     fullDescription: 'Includes 180+ customizable vector icons and 3D illustrations in SVG, PNG, and Figma formats with consistent stroke weights.',
     thumbnail: 'https://i.ibb.co/ymTkw5zV/pixelpack-3d-ecommerce-icons.png',
@@ -404,7 +404,7 @@ export const SEED_PRODUCTS = [
   {
     name: 'Production Full-Stack Architecture & UI Guide (PDF)',
     slug: 'fullstack-architecture-ebook-pdf',
-    category: 'E-Books',
+    category: 'E-Books & Guides',
     shortDescription: 'Practical handbook covering Next.js App Router, MongoDB indexing, and UI systems.',
     fullDescription: 'A 240-page illustrated engineering guide covering authentication, RBAC, database aggregation, caching, and scalable UI architecture.',
     thumbnail: 'https://i.ibb.co/DfdqYqyd/fullstack-architecture-ebook-pdf.png',
