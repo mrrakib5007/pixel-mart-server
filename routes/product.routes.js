@@ -76,6 +76,57 @@ router.get('/categories', async (req, res) => {
   }
 });
 
+// Featured Creators API
+router.get('/creators', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const creators = await db
+      .collection('products')
+      .aggregate([
+        { $match: { status: 'Approved' } },
+        {
+          $group: {
+            _id: '$sellerId',
+            sellerName: { $first: '$sellerName' },
+            productCount: { $sum: 1 },
+            totalSales: { $sum: '$totalSales' },
+            primaryCategory: { $first: '$category' },
+          },
+        },
+        { $sort: { productCount: -1, totalSales: -1 } },
+        { $limit: 4 },
+      ])
+      .toArray();
+
+    const avatars = [
+      '/images/creators/creator-1.png',
+      '/images/creators/creator-2.png',
+      '/images/creators/creator-3.png',
+      '/images/creators/creator-4.png',
+    ];
+
+    const data = creators.map((creator, idx) => ({
+      sellerId: creator._id,
+      sellerName: creator.sellerName,
+      productCount: creator.productCount,
+      totalSales: creator.totalSales,
+      primaryCategory: creator.primaryCategory,
+      avatar: avatars[idx % avatars.length],
+    }));
+
+    return res.status(200).json({
+      success: true,
+      data,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch featured creators',
+      error: error.message,
+    });
+  }
+});
+
 // Public Products API (search, filter, sort, pagination)
 router.get('/', async (req, res) => {
   try {
