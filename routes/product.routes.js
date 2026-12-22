@@ -98,21 +98,34 @@ router.get('/creators', async (req, res) => {
       ])
       .toArray();
 
-    const avatars = [
-      '/images/creators/creator-1.png',
-      '/images/creators/creator-2.png',
-      '/images/creators/creator-3.png',
-      '/images/creators/creator-4.png',
-    ];
+    const sellerObjectIds = creators
+      .map((c) => c._id)
+      .filter((id) => ObjectId.isValid(id))
+      .map((id) => new ObjectId(id));
 
-    const data = creators.map((creator, idx) => ({
-      sellerId: creator._id,
-      sellerName: creator.sellerName,
-      productCount: creator.productCount,
-      totalSales: creator.totalSales,
-      primaryCategory: creator.primaryCategory,
-      avatar: avatars[idx % avatars.length],
-    }));
+    const sellerUsers = sellerObjectIds.length
+      ? await db
+          .collection('user')
+          .find({ _id: { $in: sellerObjectIds } })
+          .project({ name: 1, storeName: 1, image: 1, primaryCategory: 1 })
+          .toArray()
+      : [];
+
+    const sellerUserMap = new Map(
+      sellerUsers.map((u) => [u._id.toString(), u])
+    );
+
+    const data = creators.map((creator) => {
+      const userDoc = sellerUserMap.get(creator._id);
+      return {
+        sellerId: creator._id,
+        sellerName: userDoc?.storeName || userDoc?.name || creator.sellerName,
+        productCount: creator.productCount,
+        totalSales: creator.totalSales,
+        primaryCategory: userDoc?.primaryCategory || creator.primaryCategory,
+        avatar: userDoc?.image || null,
+      };
+    });
 
     return res.status(200).json({
       success: true,
@@ -122,6 +135,126 @@ router.get('/creators', async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to fetch featured creators',
+      error: error.message,
+    });
+  }
+});
+
+// Public Creator Storefront API (safe public profile + paginated approved products)
+router.get('/creators/:sellerId', async (req, res) => {
+  try {
+    const { sellerId } = req.params;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(20, Math.max(1, parseInt(req.query.limit, 10) || 20));
+    const db = await connectDB();
+
+    const userQuery = ObjectId.isValid(sellerId)
+      ? { _id: new ObjectId(sellerId) }
+      : null;
+
+    const [sellerDoc, productAgg] = await Promise.all([
+      userQuery
+        ? db.collection('user').findOne(userQuery, {
+            projection: {
+              name: 1,
+              storeName: 1,
+              image: 1,
+              bio: 1,
+              primaryCategory: 1,
+              isVerifiedSeller: 1,
+              portfolioUrl: 1,
+              createdAt: 1,
+            },
+          })
+        : Promise.resolve(null),
+      db
+        .collection('products')
+        .aggregate([
+          { $match: { sellerId, status: 'Approved' } },
+          {
+            $facet: {
+              stats: [
+                {
+                  $group: {
+                    _id: null,
+                    totalProducts: { $sum: 1 },
+                    totalSales: { $sum: { $ifNull: ['$totalSales', 0] } },
+                    ratedSum: {
+                      $sum: { $cond: [{ $gt: ['$totalReviews', 0] }, '$rating', 0] },
+                    },
+                    ratedCount: {
+                      $sum: { $cond: [{ $gt: ['$totalReviews', 0] }, 1, 0] },
+                    },
+                    firstSellerName: { $first: '$sellerName' },
+                    firstCategory: { $first: '$category' },
+                    firstCreatedAt: { $first: '$createdAt' },
+                  },
+                },
+              ],
+              items: [
+                { $sort: { totalSales: -1, createdAt: -1 } },
+                { $skip: (page - 1) * limit },
+                { $limit: limit },
+              ],
+            },
+          },
+        ])
+        .toArray(),
+    ]);
+
+    const facet = productAgg[0] || {};
+    const statsRow = facet.stats?.[0] || null;
+    const products = facet.items || [];
+    const total = statsRow?.totalProducts || 0;
+
+    if (!sellerDoc && total === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Creator store not found.',
+      });
+    }
+
+    const totalSales = Number(statsRow?.totalSales || 0);
+    const averageRating =
+      statsRow?.ratedCount > 0
+        ? Number((statsRow.ratedSum / statsRow.ratedCount).toFixed(1))
+        : 0;
+
+    const fallbackName = statsRow?.firstSellerName || 'PixelMart Creator';
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        creator: {
+          sellerId,
+          storeName: sellerDoc?.storeName || sellerDoc?.name || fallbackName,
+          ownerName: sellerDoc?.name || fallbackName,
+          image: sellerDoc?.image || null,
+          bio: sellerDoc?.bio || '',
+          primaryCategory:
+            sellerDoc?.primaryCategory || statsRow?.firstCategory || '',
+          isVerifiedSeller: Boolean(sellerDoc?.isVerifiedSeller ?? true),
+          portfolioUrl: sellerDoc?.portfolioUrl || '',
+          joinedAt: sellerDoc?.createdAt || statsRow?.firstCreatedAt || null,
+          stats: {
+            totalProducts: total,
+            totalSales,
+            averageRating,
+          },
+        },
+        products,
+        pagination: {
+          total,
+          page,
+          limit,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load creator storefront.',
       error: error.message,
     });
   }
