@@ -1155,4 +1155,161 @@ router.delete('/reviews/:id', async (req, res) => {
   }
 });
 
+// List contact support messages with status filter, search, and pagination
+router.get('/messages', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const status = typeof req.query.status === 'string' ? req.query.status.trim() : 'All';
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit || '12'), 10) || 12));
+    const skip = (page - 1) * limit;
+
+    const filter = {};
+    if (status === 'Unread' || status === 'Read' || status === 'Resolved') {
+      filter.status = status;
+    }
+    if (search) {
+      const regex = { $regex: search, $options: 'i' };
+      filter.$or = [
+        { name: regex },
+        { email: regex },
+        { subject: regex },
+        { message: regex },
+      ];
+    }
+
+    const collection = db.collection('contactMessages');
+    const [messages, total, statusAgg] = await Promise.all([
+      collection
+        .find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .toArray(),
+      collection.countDocuments(filter),
+      collection
+        .aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }])
+        .toArray(),
+    ]);
+
+    const counts = { All: 0, Unread: 0, Read: 0, Resolved: 0 };
+    for (const row of statusAgg) {
+      if (row._id && counts[row._id] !== undefined) {
+        counts[row._id] = row.count;
+      }
+      counts.All += row.count;
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        messages,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        counts,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load contact messages.',
+      error: error.message,
+    });
+  }
+});
+
+// Update contact message status (Unread, Read, or Resolved)
+router.patch('/messages/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body || {};
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid message ID.',
+      });
+    }
+
+    if (status !== 'Unread' && status !== 'Read' && status !== 'Resolved') {
+      return res.status(400).json({
+        success: false,
+        message: 'Status must be Unread, Read, or Resolved.',
+      });
+    }
+
+    const db = await connectDB();
+    const result = await db.collection('contactMessages').findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      {
+        $set: {
+          status,
+          updatedAt: new Date(),
+          reviewedBy: req.user.id,
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    if (!result) {
+      return res.status(404).json({
+        success: false,
+        message: 'Message not found.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Message marked as ${status}.`,
+      data: result,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update message status.',
+      error: error.message,
+    });
+  }
+});
+
+// Delete a contact message
+router.delete('/messages/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid message ID.',
+      });
+    }
+
+    const db = await connectDB();
+    const result = await db
+      .collection('contactMessages')
+      .deleteOne({ _id: new ObjectId(id) });
+
+    if (result.deletedCount === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Message not found.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Message deleted.',
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to delete message.',
+      error: error.message,
+    });
+  }
+});
+
 export default router;
