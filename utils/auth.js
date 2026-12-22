@@ -14,6 +14,7 @@ function getTrustedOrigins() {
     new Set([
       'http://localhost:3000',
       'https://pixelmart-pro.vercel.app',
+      'https://server-pixelmart-pro.vercel.app',
       ...envOrigins,
     ])
   );
@@ -30,7 +31,10 @@ export async function getAuth() {
   const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET;
   const hasGoogle = Boolean(googleClientId && googleClientSecret);
 
-  const isProd = process.env.NODE_ENV === 'production';
+  const isHttpsProd =
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL === '1' ||
+    (process.env.BETTER_AUTH_URL || '').startsWith('https://');
 
   authInstance = betterAuth({
     database: mongodbAdapter(db, { client }),
@@ -67,9 +71,10 @@ export async function getAuth() {
       },
     },
     advanced: {
+      useSecureCookies: isHttpsProd,
       defaultCookieAttributes: {
-        sameSite: isProd ? 'none' : 'lax',
-        secure: isProd,
+        sameSite: isHttpsProd ? 'none' : 'lax',
+        secure: isHttpsProd,
       },
     },
   });
