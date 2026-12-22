@@ -1,8 +1,11 @@
 import express from 'express';
+import { ObjectId } from 'mongodb';
 import { connectDB } from '../db/connectDB.js';
 import { verifyToken, verifyAdmin } from '../middleware/auth.middleware.js';
 
 const router = express.Router();
+const ALLOWED_ROLES = new Set(['Buyer', 'Seller', 'Admin']);
+const ALLOWED_STATUSES = new Set(['Active', 'Blocked']);
 
 // Protect all admin routes with token and Admin role verification
 router.use(verifyToken, verifyAdmin);
@@ -245,6 +248,428 @@ router.get('/overview', async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to load admin overview.',
+      error: error.message,
+    });
+  }
+});
+
+// Admin User Management List API (search, role/status filter, pagination)
+router.get('/users', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const roleFilter = typeof req.query.role === 'string' ? req.query.role.trim() : 'All';
+    const statusFilter =
+      typeof req.query.status === 'string' ? req.query.status.trim() : 'All';
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(25, Math.max(1, parseInt(req.query.limit, 10) || 10));
+
+    const query = {};
+    if (roleFilter && roleFilter !== 'All' && ALLOWED_ROLES.has(roleFilter)) {
+      query.role = roleFilter;
+    }
+    if (statusFilter && statusFilter !== 'All' && ALLOWED_STATUSES.has(statusFilter)) {
+      query.status = statusFilter;
+    }
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      query.$or = [
+        { name: { $regex: escaped, $options: 'i' } },
+        { email: { $regex: escaped, $options: 'i' } },
+      ];
+    }
+
+    const [users, total, roleAgg] = await Promise.all([
+      db
+        .collection('user')
+        .find(query, {
+          projection: {
+            name: 1,
+            email: 1,
+            image: 1,
+            role: 1,
+            status: 1,
+            phone: 1,
+            country: 1,
+            bio: 1,
+            storeName: 1,
+            primaryCategory: 1,
+            isVerifiedSeller: 1,
+            createdAt: 1,
+          },
+        })
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+      db.collection('user').countDocuments(query),
+      db
+        .collection('user')
+        .aggregate([
+          {
+            $group: {
+              _id: { $ifNull: ['$role', 'Buyer'] },
+              count: { $sum: 1 },
+            },
+          },
+        ])
+        .toArray(),
+    ]);
+
+    const counts = { All: 0, Buyer: 0, Seller: 0, Admin: 0 };
+    for (const row of roleAgg) {
+      if (row._id && counts[row._id] !== undefined) {
+        counts[row._id] = row.count;
+      }
+      counts.All += row.count;
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        users: users.map((u) => ({
+          ...u,
+          id: u._id.toString(),
+          role: u.role || 'Buyer',
+          status: u.status || 'Active',
+        })),
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        counts,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load users.',
+      error: error.message,
+    });
+  }
+});
+
+// Change user role (prevents demoting the last active Admin)
+router.patch('/users/:id/role', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { role } = req.body || {};
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid user ID.',
+      });
+    }
+
+    if (!ALLOWED_ROLES.has(role)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid role. Allowed roles: Buyer, Seller, Admin.',
+      });
+    }
+
+    const db = await connectDB();
+    const targetId = new ObjectId(id);
+    const targetUser = await db.collection('user').findOne({ _id: targetId });
+
+    if (!targetUser) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found.',
+      });
+    }
+
+    const currentRole = targetUser.role || 'Buyer';
+    const currentStatus = targetUser.status || 'Active';
+
+    // Protect against demoting the only active Admin account
+    if (currentRole === 'Admin' && role !== 'Admin' && currentStatus !== 'Blocked') {
+      const activeAdmins = await db.collection('user').countDocuments({
+        role: 'Admin',
+        status: { $ne: 'Blocked' },
+      });
+      if (activeAdmins <= 1) {
+        return res.status(400).json({
+          success: false,
+          message: 'Cannot demote the only active Admin account.',
+        });
+      }
+    }
+
+    const now = new Date();
+    await db.collection('user').updateOne(
+      { _id: targetId },
+      {
+        $set: {
+          role,
+          ...(role === 'Seller' ? { isVerifiedSeller: true } : {}),
+          updatedAt: now,
+        },
+      }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: `User role updated to ${role}.`,
+      data: { id, role },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update user role.',
+      error: error.message,
+    });
+  }
+});
+
+// Block or Unblock a user (prevents blocking self or the last active Admin)
+router.patch('/users/:id/status', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body || {};
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid user ID.',
+      });
+    }
+
+    if (!ALLOWED_STATUSES.has(status)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid status. Allowed values: Active, Blocked.',
+      });
+    }
+
+    if (id === req.user.id && status === 'Blocked') {
+      return res.status(400).json({
+        success: false,
+        message: 'You cannot block your own Admin account.',
+      });
+    }
+
+    const db = await connectDB();
+    const targetId = new ObjectId(id);
+    const targetUser = await db.collection('user').findOne({ _id: targetId });
+
+    if (!targetUser) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found.',
+      });
+    }
+
+    // Protect against blocking the only active Admin account
+    if (
+      (targetUser.role || 'Buyer') === 'Admin' &&
+      status === 'Blocked' &&
+      (targetUser.status || 'Active') !== 'Blocked'
+    ) {
+      const activeAdmins = await db.collection('user').countDocuments({
+        role: 'Admin',
+        status: { $ne: 'Blocked' },
+      });
+      if (activeAdmins <= 1) {
+        return res.status(400).json({
+          success: false,
+          message: 'Cannot block the only active Admin account.',
+        });
+      }
+    }
+
+    await db.collection('user').updateOne(
+      { _id: targetId },
+      { $set: { status, updatedAt: new Date() } }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message:
+        status === 'Blocked'
+          ? 'User has been blocked from all platform activities.'
+          : 'User account has been unblocked.',
+      data: { id, status },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update user status.',
+      error: error.message,
+    });
+  }
+});
+
+// Admin Seller Applications List API
+router.get('/seller-applications', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const statusFilter =
+      typeof req.query.status === 'string' ? req.query.status.trim() : 'All';
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(25, Math.max(1, parseInt(req.query.limit, 10) || 10));
+
+    const query = {};
+    if (
+      statusFilter &&
+      statusFilter !== 'All' &&
+      ['Pending', 'Approved', 'Rejected'].includes(statusFilter)
+    ) {
+      query.status = statusFilter;
+    }
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      query.$or = [
+        { storeName: { $regex: escaped, $options: 'i' } },
+        { applicantName: { $regex: escaped, $options: 'i' } },
+        { applicantEmail: { $regex: escaped, $options: 'i' } },
+      ];
+    }
+
+    const [applications, total, statusAgg] = await Promise.all([
+      db
+        .collection('sellerApplications')
+        .find(query)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+      db.collection('sellerApplications').countDocuments(query),
+      db
+        .collection('sellerApplications')
+        .aggregate([
+          { $group: { _id: '$status', count: { $sum: 1 } } },
+        ])
+        .toArray(),
+    ]);
+
+    const counts = { All: 0, Pending: 0, Approved: 0, Rejected: 0 };
+    for (const row of statusAgg) {
+      if (row._id && counts[row._id] !== undefined) {
+        counts[row._id] = row.count;
+      }
+      counts.All += row.count;
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        applications,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        counts,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load seller applications.',
+      error: error.message,
+    });
+  }
+});
+
+// Approve or Reject a Seller Application
+router.patch('/seller-applications/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { action, rejectionReason } = req.body || {};
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid application ID.',
+      });
+    }
+
+    if (action !== 'Approve' && action !== 'Reject') {
+      return res.status(400).json({
+        success: false,
+        message: 'Action must be Approve or Reject.',
+      });
+    }
+
+    const trimmedReason =
+      typeof rejectionReason === 'string' ? rejectionReason.trim() : '';
+    if (action === 'Reject' && trimmedReason.length < 5) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a clear rejection reason (at least 5 characters).',
+      });
+    }
+
+    const db = await connectDB();
+    const appId = new ObjectId(id);
+    const application = await db
+      .collection('sellerApplications')
+      .findOne({ _id: appId });
+
+    if (!application) {
+      return res.status(404).json({
+        success: false,
+        message: 'Seller application not found.',
+      });
+    }
+
+    const now = new Date();
+    const nextStatus = action === 'Approve' ? 'Approved' : 'Rejected';
+
+    await db.collection('sellerApplications').updateOne(
+      { _id: appId },
+      {
+        $set: {
+          status: nextStatus,
+          rejectionReason: action === 'Reject' ? trimmedReason : null,
+          reviewedBy: req.user.id,
+          reviewedAt: now,
+          updatedAt: now,
+        },
+      }
+    );
+
+    // Automatically upgrade applicant role to Seller when approved
+    if (action === 'Approve' && ObjectId.isValid(application.userId)) {
+      const userObjId = new ObjectId(application.userId);
+      const userDoc = await db.collection('user').findOne({ _id: userObjId });
+      if (userDoc) {
+        await db.collection('user').updateOne(
+          { _id: userObjId },
+          {
+            $set: {
+              role: userDoc.role === 'Admin' ? 'Admin' : 'Seller',
+              storeName: application.storeName,
+              primaryCategory: application.primaryCategory,
+              bio: userDoc.bio || application.storeDescription,
+              portfolioUrl:
+                userDoc.portfolioUrl || application.portfolioUrl || '',
+              phone: userDoc.phone || application.contactPhone || '',
+              isVerifiedSeller: true,
+              updatedAt: now,
+            },
+          }
+        );
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      message:
+        action === 'Approve'
+          ? 'Seller application approved and user upgraded to Seller.'
+          : 'Seller application rejected.',
+      data: {
+        id,
+        status: nextStatus,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to process seller application.',
       error: error.message,
     });
   }

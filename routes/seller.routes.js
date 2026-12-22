@@ -1314,6 +1314,30 @@ router.patch('/profile', async (req, res) => {
       ? { _id: new ObjectId(sellerId) }
       : { email: req.user.email };
 
+    // Prevent duplicate store names across sellers and active applications
+    const escapedStore = trimmedStore.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const storeRegex = { $regex: `^${escapedStore}$`, $options: 'i' };
+    const [duplicateUserStore, duplicateAppStore] = await Promise.all([
+      db.collection('user').findOne({
+        ...(ObjectId.isValid(sellerId)
+          ? { _id: { $ne: new ObjectId(sellerId) } }
+          : { email: { $ne: req.user.email } }),
+        storeName: storeRegex,
+      }),
+      db.collection('sellerApplications').findOne({
+        userId: { $ne: sellerId },
+        storeName: storeRegex,
+        status: { $in: ['Pending', 'Approved'] },
+      }),
+    ]);
+
+    if (duplicateUserStore || duplicateAppStore) {
+      return res.status(409).json({
+        success: false,
+        message: 'This store name is already in use. Please choose another.',
+      });
+    }
+
     const updatedAt = new Date();
     const updateFields = {
       name: trimmedName,
@@ -1338,11 +1362,27 @@ router.patch('/profile', async (req, res) => {
       });
     }
 
-    // Keep sellerName in sync on Seller's products
-    await db.collection('products').updateMany(
-      { sellerId },
-      { $set: { sellerName: trimmedStore, updatedAt } }
-    );
+    // Keep sellerName in sync on Seller's products and approved application
+    await Promise.all([
+      db.collection('products').updateMany(
+        { sellerId },
+        { $set: { sellerName: trimmedStore, updatedAt } }
+      ),
+      db.collection('sellerApplications').updateMany(
+        { userId: sellerId, status: 'Approved' },
+        {
+          $set: {
+            applicantName: trimmedName,
+            storeName: trimmedStore,
+            ...(trimmedCategory ? { primaryCategory: trimmedCategory } : {}),
+            ...(trimmedBio ? { storeDescription: trimmedBio } : {}),
+            portfolioUrl: trimmedPortfolio || null,
+            contactPhone: trimmedPhone.slice(0, 30) || null,
+            updatedAt,
+          },
+        }
+      ),
+    ]);
 
     return res.status(200).json({
       success: true,

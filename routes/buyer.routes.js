@@ -784,15 +784,24 @@ router.post('/seller-application', async (req, res) => {
       });
     }
 
-    // Check if store name is already claimed by another active application
+    // Check if store name is already claimed by another seller or active application
     const escapedStore = trimmedStore.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const duplicateStore = await db.collection('sellerApplications').findOne({
-      userId: { $ne: req.user.id },
-      storeName: { $regex: `^${escapedStore}$`, $options: 'i' },
-      status: { $in: ['Pending', 'Approved'] },
-    });
+    const storeRegex = { $regex: `^${escapedStore}$`, $options: 'i' };
+    const [duplicateStore, duplicateSellerStore] = await Promise.all([
+      db.collection('sellerApplications').findOne({
+        userId: { $ne: req.user.id },
+        storeName: storeRegex,
+        status: { $in: ['Pending', 'Approved'] },
+      }),
+      db.collection('user').findOne({
+        ...(ObjectId.isValid(req.user.id)
+          ? { _id: { $ne: new ObjectId(req.user.id) } }
+          : { email: { $ne: req.user.email } }),
+        storeName: storeRegex,
+      }),
+    ]);
 
-    if (duplicateStore) {
+    if (duplicateStore || duplicateSellerStore) {
       return res.status(409).json({
         success: false,
         message: 'This store name is already taken. Please choose another.',
