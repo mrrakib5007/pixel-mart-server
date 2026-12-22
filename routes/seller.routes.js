@@ -1,9 +1,58 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import express from 'express';
+import multer from 'multer';
 import { ObjectId } from 'mongodb';
 import { connectDB } from '../db/connectDB.js';
 import { verifyToken, verifySeller } from '../middleware/auth.middleware.js';
 
 const router = express.Router();
+
+const ALLOWED_ASSET_EXTENSIONS = new Set([
+  '.zip',
+  '.pdf',
+  '.rar',
+  '.7z',
+  '.txt',
+  '.json',
+  '.tsx',
+  '.fig',
+  '.svg',
+  '.psd',
+]);
+
+const uploadAsset = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 25 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_ASSET_EXTENSIONS.has(ext)) {
+      return cb(
+        new Error(
+          'Unsupported file type. Allowed: ZIP, PDF, RAR, 7Z, TXT, JSON, TSX, FIG, SVG, PSD.'
+        )
+      );
+    }
+    return cb(null, true);
+  },
+});
+
+function formatBytes(bytes) {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function buildSlug(title) {
+  const base = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return base || 'digital-product';
+}
 
 // Protect all seller routes with token and Seller role verification
 router.use(verifyToken, verifySeller);
@@ -251,6 +300,242 @@ router.get('/products', async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to load seller products.',
+      error: error.message,
+    });
+  }
+});
+
+// Upload private digital product file and return storage key
+router.post('/upload-asset', (req, res) => {
+  uploadAsset.single('file')(req, res, async (err) => {
+    if (err) {
+      return res.status(400).json({
+        success: false,
+        message: err.message || 'Invalid digital product file.',
+      });
+    }
+
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: 'Digital product file is required.',
+      });
+    }
+
+    try {
+      const ext = path.extname(req.file.originalname || '').toLowerCase();
+      const storageKey = `${req.user.id}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
+      const primaryDir = path.join(process.cwd(), 'private-assets');
+
+      try {
+        fs.mkdirSync(primaryDir, { recursive: true });
+        fs.writeFileSync(path.join(primaryDir, storageKey), req.file.buffer);
+      } catch {
+        const fallbackDir = path.join(os.tmpdir(), 'pixelmart-private-assets');
+        fs.mkdirSync(fallbackDir, { recursive: true });
+        fs.writeFileSync(path.join(fallbackDir, storageKey), req.file.buffer);
+      }
+
+      const detectedType = ext.replace('.', '').toUpperCase() || 'ZIP';
+      const detectedSize = formatBytes(req.file.size);
+
+      return res.status(201).json({
+        success: true,
+        message: 'Digital product file uploaded privately.',
+        data: {
+          storageKey,
+          fileName: req.file.originalname,
+          fileType: detectedType,
+          fileSize: detectedSize,
+        },
+      });
+    } catch (error) {
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to store digital product file.',
+        error: error.message,
+      });
+    }
+  });
+});
+
+// Submit a new digital product for Admin approval (always Pending)
+router.post('/products', async (req, res) => {
+  try {
+    const {
+      name,
+      category,
+      shortDescription,
+      fullDescription,
+      thumbnail,
+      previewImages,
+      fileStorageKey,
+      price,
+      discountPrice,
+      tags,
+      fileType,
+      fileSize,
+    } = req.body || {};
+
+    const trimmedName = typeof name === 'string' ? name.trim() : '';
+    const trimmedCategory = typeof category === 'string' ? category.trim() : '';
+    const trimmedShort =
+      typeof shortDescription === 'string' ? shortDescription.trim() : '';
+    const trimmedFull =
+      typeof fullDescription === 'string' ? fullDescription.trim() : '';
+    const trimmedThumb = typeof thumbnail === 'string' ? thumbnail.trim() : '';
+    const trimmedStorageKey =
+      typeof fileStorageKey === 'string' ? fileStorageKey.trim() : '';
+    const trimmedFileType =
+      typeof fileType === 'string' ? fileType.trim().toUpperCase() : '';
+    const trimmedFileSize = typeof fileSize === 'string' ? fileSize.trim() : '';
+
+    const normalizedPreviews = Array.isArray(previewImages)
+      ? previewImages.map((u) => String(u).trim()).filter(Boolean)
+      : [];
+    const normalizedTags = Array.isArray(tags)
+      ? tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean)
+      : [];
+
+    const parsedPrice = Number(price);
+    const hasDiscount =
+      discountPrice !== null &&
+      discountPrice !== undefined &&
+      String(discountPrice).trim() !== '';
+    const parsedDiscount = hasDiscount ? Number(discountPrice) : null;
+
+    if (trimmedName.length < 3 || trimmedName.length > 120) {
+      return res.status(400).json({
+        success: false,
+        message: 'Product name must be between 3 and 120 characters.',
+      });
+    }
+    if (!trimmedCategory) {
+      return res.status(400).json({
+        success: false,
+        message: 'Category is required.',
+      });
+    }
+    if (trimmedShort.length < 10 || trimmedShort.length > 250) {
+      return res.status(400).json({
+        success: false,
+        message: 'Short description must be between 10 and 250 characters.',
+      });
+    }
+    if (trimmedFull.length < 20) {
+      return res.status(400).json({
+        success: false,
+        message: 'Full description must be at least 20 characters.',
+      });
+    }
+    if (!trimmedThumb) {
+      return res.status(400).json({
+        success: false,
+        message: 'Thumbnail image is required.',
+      });
+    }
+    if (normalizedPreviews.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'At least one preview image is required.',
+      });
+    }
+    if (!trimmedStorageKey) {
+      return res.status(400).json({
+        success: false,
+        message: 'Digital product file is required.',
+      });
+    }
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Regular price must be greater than 0.',
+      });
+    }
+    if (
+      parsedDiscount !== null &&
+      (!Number.isFinite(parsedDiscount) ||
+        parsedDiscount <= 0 ||
+        parsedDiscount >= parsedPrice)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Discount price must be greater than 0 and less than regular price.',
+      });
+    }
+    if (normalizedTags.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'At least one product tag is required.',
+      });
+    }
+    if (!trimmedFileType || !trimmedFileSize) {
+      return res.status(400).json({
+        success: false,
+        message: 'File type and file size are required.',
+      });
+    }
+
+    const db = await connectDB();
+
+    // Derive authoritative store name from user profile if available
+    const userQuery = ObjectId.isValid(req.user.id)
+      ? { _id: new ObjectId(req.user.id) }
+      : { email: req.user.email };
+    const sellerDoc = await db.collection('user').findOne(userQuery, {
+      projection: { storeName: 1, name: 1 },
+    });
+
+    const baseSlug = buildSlug(trimmedName);
+    const existingSlug = await db
+      .collection('products')
+      .findOne({ slug: baseSlug });
+    const slug = existingSlug
+      ? `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`
+      : baseSlug;
+
+    const now = new Date();
+    const productDoc = {
+      name: trimmedName,
+      slug,
+      category: trimmedCategory,
+      shortDescription: trimmedShort,
+      fullDescription: trimmedFull,
+      thumbnail: trimmedThumb,
+      previewImages: normalizedPreviews,
+      fileStorageKey: trimmedStorageKey,
+      price: Number(parsedPrice.toFixed(2)),
+      discountPrice:
+        parsedDiscount !== null ? Number(parsedDiscount.toFixed(2)) : null,
+      tags: normalizedTags.slice(0, 10),
+      fileType: trimmedFileType,
+      fileSize: trimmedFileSize,
+      sellerId: req.user.id,
+      sellerName: sellerDoc?.storeName || sellerDoc?.name || req.user.name,
+      status: 'Pending',
+      rejectionReason: null,
+      rating: 0,
+      totalReviews: 0,
+      likes: 0,
+      totalSales: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const insertRes = await db.collection('products').insertOne(productDoc);
+
+    return res.status(201).json({
+      success: true,
+      message: 'Product submitted for Admin approval.',
+      data: {
+        _id: insertRes.insertedId,
+        ...productDoc,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to submit product.',
       error: error.message,
     });
   }
