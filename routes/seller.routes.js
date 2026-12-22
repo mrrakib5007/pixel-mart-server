@@ -659,16 +659,35 @@ router.patch('/products/:id', async (req, res) => {
       });
     }
 
+    const normalizedPrice = Number(parsedPrice.toFixed(2));
+    const normalizedDiscount =
+      parsedDiscount !== null ? Number(parsedDiscount.toFixed(2)) : null;
+
+    // Return product to Pending for Admin re-approval if core details changed
+    const coreInfoChanged =
+      trimmedName !== existing.name ||
+      trimmedCategory !== existing.category ||
+      trimmedShort !== existing.shortDescription ||
+      trimmedFull !== existing.fullDescription ||
+      normalizedPrice !== existing.price ||
+      normalizedDiscount !== (existing.discountPrice ?? null) ||
+      (trimmedThumb && trimmedThumb !== existing.thumbnail);
+
+    const shouldReapprove =
+      existing.status === 'Rejected' ||
+      (existing.status === 'Approved' && coreInfoChanged);
+
     const updateFields = {
       name: trimmedName,
       category: trimmedCategory,
       shortDescription: trimmedShort,
       fullDescription: trimmedFull,
-      price: Number(parsedPrice.toFixed(2)),
-      discountPrice: parsedDiscount !== null ? Number(parsedDiscount.toFixed(2)) : null,
+      price: normalizedPrice,
+      discountPrice: normalizedDiscount,
       fileType: trimmedFileType || existing.fileType || 'ZIP',
       fileSize: trimmedFileSize || existing.fileSize || '1 MB',
       ...(trimmedThumb ? { thumbnail: trimmedThumb } : {}),
+      ...(shouldReapprove ? { status: 'Pending', rejectionReason: null } : {}),
       updatedAt: new Date(),
     };
 
@@ -678,7 +697,9 @@ router.patch('/products/:id', async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Product updated successfully.',
+      message: shouldReapprove
+        ? 'Product updated and sent for Admin re-approval.'
+        : 'Product updated successfully.',
       data: { ...existing, ...updateFields },
     });
   } catch (error) {
