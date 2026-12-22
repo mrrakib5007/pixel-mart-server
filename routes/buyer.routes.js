@@ -511,4 +511,164 @@ router.delete('/reviews/:id', async (req, res) => {
   }
 });
 
+// Get logged-in Buyer profile details
+router.get('/profile', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const buyerId = req.user.id;
+    const query = ObjectId.isValid(buyerId)
+      ? { _id: new ObjectId(buyerId) }
+      : { email: req.user.email };
+
+    const [userDoc, totalOrders, totalReviews] = await Promise.all([
+      db.collection('user').findOne(query, {
+        projection: {
+          name: 1,
+          email: 1,
+          image: 1,
+          role: 1,
+          status: 1,
+          phone: 1,
+          country: 1,
+          bio: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      }),
+      db.collection('orders').countDocuments({ buyerId, paymentStatus: 'Paid' }),
+      db.collection('reviews').countDocuments({ buyerId }),
+    ]);
+
+    if (!userDoc) {
+      return res.status(404).json({
+        success: false,
+        message: 'User profile not found.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        id: userDoc._id.toString(),
+        name: userDoc.name || req.user.name,
+        email: userDoc.email || req.user.email,
+        image: userDoc.image || null,
+        role: userDoc.role || 'Buyer',
+        status: userDoc.status || 'Active',
+        phone: userDoc.phone || '',
+        country: userDoc.country || '',
+        bio: userDoc.bio || '',
+        createdAt: userDoc.createdAt || null,
+        updatedAt: userDoc.updatedAt || null,
+        stats: {
+          totalOrders,
+          totalReviews,
+        },
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load profile.',
+      error: error.message,
+    });
+  }
+});
+
+// Update logged-in Buyer profile (name, image, phone, country, bio)
+router.patch('/profile', async (req, res) => {
+  try {
+    const { name, image, phone, country, bio } = req.body || {};
+    const trimmedName = typeof name === 'string' ? name.trim() : '';
+    const trimmedImage = typeof image === 'string' ? image.trim() : '';
+    const trimmedPhone = typeof phone === 'string' ? phone.trim() : '';
+    const trimmedCountry = typeof country === 'string' ? country.trim() : '';
+    const trimmedBio = typeof bio === 'string' ? bio.trim() : '';
+
+    if (trimmedName.length < 2 || trimmedName.length > 80) {
+      return res.status(400).json({
+        success: false,
+        message: 'Full name must be between 2 and 80 characters.',
+      });
+    }
+
+    if (trimmedImage) {
+      try {
+        const parsed = new URL(trimmedImage);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return res.status(400).json({
+            success: false,
+            message: 'Profile photo URL must start with http:// or https://.',
+          });
+        }
+      } catch {
+        return res.status(400).json({
+          success: false,
+          message: 'Please enter a valid profile photo URL.',
+        });
+      }
+    }
+
+    if (trimmedPhone.length > 30) {
+      return res.status(400).json({
+        success: false,
+        message: 'Phone number cannot exceed 30 characters.',
+      });
+    }
+
+    if (trimmedCountry.length > 60) {
+      return res.status(400).json({
+        success: false,
+        message: 'Country name cannot exceed 60 characters.',
+      });
+    }
+
+    if (trimmedBio.length > 300) {
+      return res.status(400).json({
+        success: false,
+        message: 'Bio cannot exceed 300 characters.',
+      });
+    }
+
+    const db = await connectDB();
+    const buyerId = req.user.id;
+    const query = ObjectId.isValid(buyerId)
+      ? { _id: new ObjectId(buyerId) }
+      : { email: req.user.email };
+
+    const updatedAt = new Date();
+    const updateFields = {
+      name: trimmedName,
+      image: trimmedImage || null,
+      phone: trimmedPhone,
+      country: trimmedCountry,
+      bio: trimmedBio,
+      updatedAt,
+    };
+
+    const result = await db
+      .collection('user')
+      .updateOne(query, { $set: updateFields });
+
+    if (result.matchedCount === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'User account not found.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Profile updated successfully.',
+      data: updateFields,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update profile.',
+      error: error.message,
+    });
+  }
+});
+
 export default router;
