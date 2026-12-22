@@ -671,4 +671,171 @@ router.patch('/profile', async (req, res) => {
   }
 });
 
+// Get latest Seller Application status for logged-in Buyer
+router.get('/seller-application', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const application = await db
+      .collection('sellerApplications')
+      .findOne({ userId: req.user.id }, { sort: { createdAt: -1 } });
+
+    return res.status(200).json({
+      success: true,
+      data: application || null,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load seller application status.',
+      error: error.message,
+    });
+  }
+});
+
+// Submit a Seller Application (always saved with Pending status)
+router.post('/seller-application', async (req, res) => {
+  try {
+    const {
+      storeName,
+      primaryCategory,
+      storeDescription,
+      portfolioUrl,
+      contactPhone,
+      agreedToTerms,
+    } = req.body || {};
+
+    const trimmedStore = typeof storeName === 'string' ? storeName.trim() : '';
+    const trimmedCategory =
+      typeof primaryCategory === 'string' ? primaryCategory.trim() : '';
+    const trimmedDesc =
+      typeof storeDescription === 'string' ? storeDescription.trim() : '';
+    const trimmedUrl =
+      typeof portfolioUrl === 'string' ? portfolioUrl.trim() : '';
+    const trimmedPhone =
+      typeof contactPhone === 'string' ? contactPhone.trim() : '';
+
+    if (trimmedStore.length < 3 || trimmedStore.length > 60) {
+      return res.status(400).json({
+        success: false,
+        message: 'Store name must be between 3 and 60 characters.',
+      });
+    }
+
+    if (!trimmedCategory) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select a primary product category.',
+      });
+    }
+
+    if (trimmedDesc.length < 20 || trimmedDesc.length > 500) {
+      return res.status(400).json({
+        success: false,
+        message: 'Store description must be between 20 and 500 characters.',
+      });
+    }
+
+    if (trimmedUrl) {
+      try {
+        const parsed = new URL(trimmedUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return res.status(400).json({
+            success: false,
+            message: 'Portfolio URL must start with http:// or https://.',
+          });
+        }
+      } catch {
+        return res.status(400).json({
+          success: false,
+          message: 'Please enter a valid portfolio or website URL.',
+        });
+      }
+    }
+
+    if (trimmedPhone.length > 30) {
+      return res.status(400).json({
+        success: false,
+        message: 'Contact phone cannot exceed 30 characters.',
+      });
+    }
+
+    if (agreedToTerms !== true) {
+      return res.status(400).json({
+        success: false,
+        message: 'You must agree to the PixelMart creator guidelines.',
+      });
+    }
+
+    const db = await connectDB();
+
+    // Prevent duplicate Pending or Approved applications from the same buyer
+    const existingActive = await db.collection('sellerApplications').findOne({
+      userId: req.user.id,
+      status: { $in: ['Pending', 'Approved'] },
+    });
+
+    if (existingActive) {
+      return res.status(409).json({
+        success: false,
+        message:
+          existingActive.status === 'Pending'
+            ? 'You already have a seller application under review.'
+            : 'Your seller application has already been approved.',
+      });
+    }
+
+    // Check if store name is already claimed by another active application
+    const escapedStore = trimmedStore.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const duplicateStore = await db.collection('sellerApplications').findOne({
+      userId: { $ne: req.user.id },
+      storeName: { $regex: `^${escapedStore}$`, $options: 'i' },
+      status: { $in: ['Pending', 'Approved'] },
+    });
+
+    if (duplicateStore) {
+      return res.status(409).json({
+        success: false,
+        message: 'This store name is already taken. Please choose another.',
+      });
+    }
+
+    const now = new Date();
+    const applicationDoc = {
+      userId: req.user.id,
+      applicantName: req.user.name,
+      applicantEmail: req.user.email,
+      storeName: trimmedStore,
+      primaryCategory: trimmedCategory,
+      storeDescription: trimmedDesc,
+      portfolioUrl: trimmedUrl || null,
+      contactPhone: trimmedPhone || null,
+      status: 'Pending',
+      rejectionReason: null,
+      reviewedBy: null,
+      reviewedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const insertRes = await db
+      .collection('sellerApplications')
+      .insertOne(applicationDoc);
+
+    return res.status(201).json({
+      success: true,
+      message: 'Seller application submitted! Our team will review it within 48 hours.',
+      data: {
+        _id: insertRes.insertedId,
+        ...applicationDoc,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to submit seller application.',
+      error: error.message,
+    });
+  }
+});
+
 export default router;
