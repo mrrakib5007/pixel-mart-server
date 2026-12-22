@@ -792,4 +792,549 @@ router.delete('/products/:id', async (req, res) => {
   }
 });
 
+// Seller Sales List API (verified Paid order items for logged-in Seller)
+router.get('/sales', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const sellerId = req.user.id;
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(20, Math.max(1, parseInt(req.query.limit, 10) || 10));
+
+    const postUnwindMatch = { 'items.sellerId': sellerId };
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      postUnwindMatch.$or = [
+        { orderCode: { $regex: escaped, $options: 'i' } },
+        { 'items.name': { $regex: escaped, $options: 'i' } },
+      ];
+    }
+
+    const [aggResult] = await db
+      .collection('orders')
+      .aggregate([
+        { $match: { paymentStatus: 'Paid', 'items.sellerId': sellerId } },
+        { $unwind: '$items' },
+        { $match: postUnwindMatch },
+        {
+          $addFields: {
+            unitPrice: {
+              $ifNull: ['$items.paidPrice', { $ifNull: ['$items.price', 0] }],
+            },
+            quantity: { $ifNull: ['$items.quantity', 1] },
+            purchaseDate: { $ifNull: ['$paidAt', '$createdAt'] },
+          },
+        },
+        {
+          $addFields: {
+            grossSale: { $multiply: ['$unitPrice', '$quantity'] },
+          },
+        },
+        {
+          $facet: {
+            summary: [
+              {
+                $group: {
+                  _id: null,
+                  totalItems: { $sum: 1 },
+                  totalUnitsSold: { $sum: '$quantity' },
+                  totalGrossSales: { $sum: '$grossSale' },
+                },
+              },
+            ],
+            rows: [
+              { $sort: { purchaseDate: -1 } },
+              { $skip: (page - 1) * limit },
+              { $limit: limit },
+              {
+                $project: {
+                  _id: 0,
+                  orderId: '$_id',
+                  orderCode: 1,
+                  purchaseDate: 1,
+                  productId: '$items.productId',
+                  productName: '$items.name',
+                  productSlug: '$items.slug',
+                  productThumbnail: '$items.thumbnail',
+                  quantity: 1,
+                  unitPrice: 1,
+                  grossSale: 1,
+                },
+              },
+            ],
+          },
+        },
+      ])
+      .toArray();
+
+    const summaryRaw = aggResult?.summary?.[0] || {};
+    const totalGrossSales = Number((summaryRaw.totalGrossSales || 0).toFixed(2));
+    const totalCommission = Number((totalGrossSales * 0.1).toFixed(2));
+    const totalNetEarnings = Number((totalGrossSales * 0.9).toFixed(2));
+    const total = summaryRaw.totalItems || 0;
+
+    const sales = (aggResult?.rows || []).map((row) => {
+      const gross = Number((row.grossSale || 0).toFixed(2));
+      const commission = Number((gross * 0.1).toFixed(2));
+      const netEarnings = Number((gross * 0.9).toFixed(2));
+      return {
+        ...row,
+        grossSale: gross,
+        commission,
+        netEarnings,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        sales,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        summary: {
+          totalUnitsSold: summaryRaw.totalUnitsSold || 0,
+          totalGrossSales,
+          totalCommission,
+          totalNetEarnings,
+        },
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load seller sales.',
+      error: error.message,
+    });
+  }
+});
+
+// Seller Earnings API (10% platform commission, 90% net creator earnings)
+router.get('/earnings', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const sellerId = req.user.id;
+
+    const [aggResult] = await db
+      .collection('orders')
+      .aggregate([
+        { $match: { paymentStatus: 'Paid', 'items.sellerId': sellerId } },
+        { $unwind: '$items' },
+        { $match: { 'items.sellerId': sellerId } },
+        {
+          $addFields: {
+            unitPrice: {
+              $ifNull: ['$items.paidPrice', { $ifNull: ['$items.price', 0] }],
+            },
+            quantity: { $ifNull: ['$items.quantity', 1] },
+            purchaseDate: { $ifNull: ['$paidAt', '$createdAt'] },
+          },
+        },
+        {
+          $addFields: {
+            grossSale: { $multiply: ['$unitPrice', '$quantity'] },
+          },
+        },
+        {
+          $facet: {
+            totals: [
+              {
+                $group: {
+                  _id: null,
+                  totalPaidItems: { $sum: '$quantity' },
+                  totalGrossSales: { $sum: '$grossSale' },
+                },
+              },
+            ],
+            monthly: [
+              {
+                $group: {
+                  _id: {
+                    $dateToString: { format: '%Y-%m', date: '$purchaseDate' },
+                  },
+                  sales: { $sum: '$quantity' },
+                  gross: { $sum: '$grossSale' },
+                },
+              },
+              { $sort: { _id: 1 } },
+            ],
+            history: [
+              { $sort: { purchaseDate: -1 } },
+              { $limit: 25 },
+              {
+                $project: {
+                  _id: 0,
+                  orderCode: 1,
+                  purchaseDate: 1,
+                  productName: '$items.name',
+                  productSlug: '$items.slug',
+                  quantity: 1,
+                  grossSale: 1,
+                },
+              },
+            ],
+          },
+        },
+      ])
+      .toArray();
+
+    const totals = aggResult?.totals?.[0] || {};
+    const totalGrossSales = Number((totals.totalGrossSales || 0).toFixed(2));
+    const platformCommission = Number((totalGrossSales * 0.1).toFixed(2));
+    const netEarnings = Number((totalGrossSales * 0.9).toFixed(2));
+
+    const monthlyMap = new Map(
+      (aggResult?.monthly || []).map((m) => [m._id, m])
+    );
+    const monthlyBreakdown = getRecentMonthBuckets(6).map((bucket) => {
+      const hit = monthlyMap.get(bucket.key);
+      if (!hit) {
+        return { ...bucket, commission: 0, netEarnings: 0 };
+      }
+      const gross = Number((hit.gross || 0).toFixed(2));
+      return {
+        ...bucket,
+        sales: hit.sales || 0,
+        gross,
+        commission: Number((gross * 0.1).toFixed(2)),
+        netEarnings: Number((gross * 0.9).toFixed(2)),
+      };
+    });
+
+    const history = (aggResult?.history || []).map((item) => {
+      const gross = Number((item.grossSale || 0).toFixed(2));
+      return {
+        ...item,
+        grossSale: gross,
+        commission: Number((gross * 0.1).toFixed(2)),
+        netEarnings: Number((gross * 0.9).toFixed(2)),
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        summary: {
+          totalPaidItems: totals.totalPaidItems || 0,
+          totalGrossSales,
+          platformCommission,
+          netEarnings,
+        },
+        monthlyBreakdown,
+        history,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load seller earnings.',
+      error: error.message,
+    });
+  }
+});
+
+// Seller Reviews API (read-only customer reviews on Seller's own products)
+router.get('/reviews', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const sellerId = req.user.id;
+    const filterProductId =
+      typeof req.query.productId === 'string' ? req.query.productId.trim() : '';
+    const filterRating = parseInt(req.query.rating, 10);
+
+    const sellerProducts = await db
+      .collection('products')
+      .find({ sellerId })
+      .project({ name: 1, slug: 1, thumbnail: 1, category: 1 })
+      .sort({ name: 1 })
+      .toArray();
+
+    const ownedProductIds = sellerProducts.map((p) => p._id.toString());
+    if (ownedProductIds.length === 0) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          reviews: [],
+          products: [],
+          summary: { totalReviews: 0, averageRating: 0 },
+        },
+      });
+    }
+
+    const productMap = new Map(
+      sellerProducts.map((p) => [p._id.toString(), p])
+    );
+
+    const reviewQuery = {
+      productId:
+        filterProductId && ownedProductIds.includes(filterProductId)
+          ? filterProductId
+          : { $in: ownedProductIds },
+    };
+
+    if (!Number.isNaN(filterRating) && filterRating >= 1 && filterRating <= 5) {
+      reviewQuery.rating = filterRating;
+    }
+
+    const [reviews, summaryAgg] = await Promise.all([
+      db
+        .collection('reviews')
+        .find(reviewQuery)
+        .sort({ createdAt: -1 })
+        .toArray(),
+      db
+        .collection('reviews')
+        .aggregate([
+          { $match: { productId: { $in: ownedProductIds } } },
+          {
+            $group: {
+              _id: null,
+              totalReviews: { $sum: 1 },
+              avgRating: { $avg: '$rating' },
+            },
+          },
+        ])
+        .toArray(),
+    ]);
+
+    const enrichedReviews = reviews.map((rev) => {
+      const prod = productMap.get(rev.productId);
+      return {
+        ...rev,
+        productName: prod?.name || rev.productName || 'Digital Product',
+        productSlug: prod?.slug || rev.productSlug || rev.productId,
+        productThumbnail: prod?.thumbnail || null,
+        productCategory: prod?.category || 'Digital Asset',
+      };
+    });
+
+    const summaryDoc = summaryAgg[0] || {};
+    return res.status(200).json({
+      success: true,
+      data: {
+        reviews: enrichedReviews,
+        products: sellerProducts.map((p) => ({
+          id: p._id.toString(),
+          name: p.name,
+        })),
+        summary: {
+          totalReviews: summaryDoc.totalReviews || 0,
+          averageRating: summaryDoc.avgRating
+            ? Number(summaryDoc.avgRating.toFixed(1))
+            : 0,
+        },
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load seller reviews.',
+      error: error.message,
+    });
+  }
+});
+
+// Get Seller Profile and approved public listings
+router.get('/profile', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const sellerId = req.user.id;
+    const query = ObjectId.isValid(sellerId)
+      ? { _id: new ObjectId(sellerId) }
+      : { email: req.user.email };
+
+    const [userDoc, approvedProducts] = await Promise.all([
+      db.collection('user').findOne(query, {
+        projection: {
+          name: 1,
+          email: 1,
+          image: 1,
+          role: 1,
+          status: 1,
+          storeName: 1,
+          primaryCategory: 1,
+          bio: 1,
+          phone: 1,
+          country: 1,
+          portfolioUrl: 1,
+          isVerifiedSeller: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      }),
+      db
+        .collection('products')
+        .find({ sellerId, status: 'Approved' })
+        .project({
+          name: 1,
+          slug: 1,
+          category: 1,
+          thumbnail: 1,
+          price: 1,
+          discountPrice: 1,
+          rating: 1,
+          totalSales: 1,
+        })
+        .sort({ totalSales: -1, createdAt: -1 })
+        .toArray(),
+    ]);
+
+    if (!userDoc) {
+      return res.status(404).json({
+        success: false,
+        message: 'Seller profile not found.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        profile: {
+          id: userDoc._id.toString(),
+          name: userDoc.name || req.user.name,
+          email: userDoc.email || req.user.email,
+          image: userDoc.image || null,
+          role: userDoc.role || 'Seller',
+          status: userDoc.status || 'Active',
+          storeName: userDoc.storeName || userDoc.name || req.user.name,
+          primaryCategory: userDoc.primaryCategory || '',
+          bio: userDoc.bio || '',
+          phone: userDoc.phone || '',
+          country: userDoc.country || '',
+          portfolioUrl: userDoc.portfolioUrl || '',
+          isVerifiedSeller: Boolean(userDoc.isVerifiedSeller),
+          createdAt: userDoc.createdAt || null,
+          updatedAt: userDoc.updatedAt || null,
+        },
+        approvedProducts,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load seller profile.',
+      error: error.message,
+    });
+  }
+});
+
+// Update permitted Seller Profile fields
+router.patch('/profile', async (req, res) => {
+  try {
+    const {
+      name,
+      storeName,
+      primaryCategory,
+      image,
+      bio,
+      phone,
+      country,
+      portfolioUrl,
+    } = req.body || {};
+
+    const trimmedName = typeof name === 'string' ? name.trim() : '';
+    const trimmedStore = typeof storeName === 'string' ? storeName.trim() : '';
+    const trimmedCategory =
+      typeof primaryCategory === 'string' ? primaryCategory.trim() : '';
+    const trimmedImage = typeof image === 'string' ? image.trim() : '';
+    const trimmedBio = typeof bio === 'string' ? bio.trim() : '';
+    const trimmedPhone = typeof phone === 'string' ? phone.trim() : '';
+    const trimmedCountry = typeof country === 'string' ? country.trim() : '';
+    const trimmedPortfolio =
+      typeof portfolioUrl === 'string' ? portfolioUrl.trim() : '';
+
+    if (trimmedName.length < 2 || trimmedName.length > 80) {
+      return res.status(400).json({
+        success: false,
+        message: 'Full name must be between 2 and 80 characters.',
+      });
+    }
+
+    if (trimmedStore.length < 2 || trimmedStore.length > 60) {
+      return res.status(400).json({
+        success: false,
+        message: 'Store name must be between 2 and 60 characters.',
+      });
+    }
+
+    for (const [label, urlVal] of [
+      ['Profile photo URL', trimmedImage],
+      ['Portfolio URL', trimmedPortfolio],
+    ]) {
+      if (urlVal) {
+        try {
+          const parsed = new URL(urlVal);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return res.status(400).json({
+              success: false,
+              message: `${label} must start with http:// or https://.`,
+            });
+          }
+        } catch {
+          return res.status(400).json({
+            success: false,
+            message: `Please enter a valid ${label.toLowerCase()}.`,
+          });
+        }
+      }
+    }
+
+    if (trimmedBio.length > 400) {
+      return res.status(400).json({
+        success: false,
+        message: 'Store bio cannot exceed 400 characters.',
+      });
+    }
+
+    const db = await connectDB();
+    const sellerId = req.user.id;
+    const query = ObjectId.isValid(sellerId)
+      ? { _id: new ObjectId(sellerId) }
+      : { email: req.user.email };
+
+    const updatedAt = new Date();
+    const updateFields = {
+      name: trimmedName,
+      storeName: trimmedStore,
+      primaryCategory: trimmedCategory,
+      image: trimmedImage || null,
+      bio: trimmedBio,
+      phone: trimmedPhone.slice(0, 30),
+      country: trimmedCountry.slice(0, 60),
+      portfolioUrl: trimmedPortfolio,
+      updatedAt,
+    };
+
+    const result = await db
+      .collection('user')
+      .updateOne(query, { $set: updateFields });
+
+    if (result.matchedCount === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Seller account not found.',
+      });
+    }
+
+    // Keep sellerName in sync on Seller's products
+    await db.collection('products').updateMany(
+      { sellerId },
+      { $set: { sellerName: trimmedStore, updatedAt } }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: 'Seller profile updated successfully.',
+      data: updateFields,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update seller profile.',
+      error: error.message,
+    });
+  }
+});
+
 export default router;
