@@ -7,6 +7,10 @@ const router = express.Router();
 const ALLOWED_ROLES = new Set(['Buyer', 'Seller', 'Admin']);
 const ALLOWED_STATUSES = new Set(['Active', 'Blocked']);
 
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 // Protect all admin routes with token and Admin role verification
 router.use(verifyToken, verifyAdmin);
 
@@ -1170,7 +1174,8 @@ router.get('/messages', async (req, res) => {
       filter.status = status;
     }
     if (search) {
-      const regex = { $regex: search, $options: 'i' };
+      const escaped = escapeRegex(search);
+      const regex = { $regex: escaped, $options: 'i' };
       filter.$or = [
         { name: regex },
         { email: regex },
