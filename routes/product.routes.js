@@ -285,9 +285,18 @@ router.get('/:id', async (req, res) => {
       });
     }
 
+    const reviews = await db
+      .collection('reviews')
+      .find({ productId: product._id.toString() })
+      .sort({ createdAt: -1 })
+      .toArray();
+
     return res.status(200).json({
       success: true,
-      data: product,
+      data: {
+        ...product,
+        reviews,
+      },
     });
   } catch (error) {
     return res.status(500).json({

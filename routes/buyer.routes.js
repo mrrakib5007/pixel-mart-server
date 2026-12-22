@@ -1,4 +1,5 @@
 import express from 'express';
+import { ObjectId } from 'mongodb';
 import { connectDB } from '../db/connectDB.js';
 import { verifyToken, verifyBuyer } from '../middleware/auth.middleware.js';
 
@@ -6,6 +7,35 @@ const router = express.Router();
 
 // Protect all buyer routes with token and Buyer role verification
 router.use(verifyToken, verifyBuyer);
+
+// Recalculate product rating and totalReviews using MongoDB aggregation
+async function syncProductRating(db, productId) {
+  const stats = await db
+    .collection('reviews')
+    .aggregate([
+      { $match: { productId } },
+      {
+        $group: {
+          _id: '$productId',
+          avgRating: { $avg: '$rating' },
+          totalReviews: { $sum: 1 },
+        },
+      },
+    ])
+    .toArray();
+
+  const avgRating = stats[0]?.avgRating
+    ? Number(stats[0].avgRating.toFixed(1))
+    : 0;
+  const totalReviews = stats[0]?.totalReviews || 0;
+
+  if (ObjectId.isValid(productId)) {
+    await db.collection('products').updateOne(
+      { _id: new ObjectId(productId) },
+      { $set: { rating: avgRating, totalReviews, updatedAt: new Date() } }
+    );
+  }
+}
 
 // Buyer Dashboard Overview API (MongoDB Aggregation)
 router.get('/overview', async (req, res) => {
@@ -99,6 +129,383 @@ router.get('/overview', async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to load buyer dashboard overview.',
+      error: error.message,
+    });
+  }
+});
+
+// Buyer Purchases List API
+router.get('/purchases', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const buyerId = req.user.id;
+
+    const [orders, reviews] = await Promise.all([
+      db
+        .collection('orders')
+        .find({ buyerId })
+        .sort({ createdAt: -1 })
+        .toArray(),
+      db
+        .collection('reviews')
+        .find({ buyerId })
+        .project({ productId: 1, rating: 1, comment: 1, createdAt: 1 })
+        .toArray(),
+    ]);
+
+    const reviewedMap = {};
+    for (const rev of reviews) {
+      reviewedMap[rev.productId] = {
+        rating: rev.rating,
+        comment: rev.comment,
+        createdAt: rev.createdAt,
+      };
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        orders,
+        reviewedMap,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load your purchases.',
+      error: error.message,
+    });
+  }
+});
+
+// Secure Demo File Download API (verified paid buyer only)
+router.get('/download/:productId', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const buyerId = req.user.id;
+    const { productId } = req.params;
+
+    const paidOrder = await db.collection('orders').findOne(
+      {
+        buyerId,
+        paymentStatus: 'Paid',
+        $or: [
+          { 'items.productId': productId },
+          { 'items.slug': productId },
+        ],
+      },
+      { sort: { paidAt: -1, createdAt: -1 } }
+    );
+
+    if (!paidOrder) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Purchase and pay for this product before downloading.',
+      });
+    }
+
+    const item = paidOrder.items.find(
+      (i) => i.productId === productId || i.slug === productId
+    );
+    const safeSlug = (item?.slug || productId).replace(/[^a-zA-Z0-9-_]/g, '');
+    const licenseKey = `PM-${paidOrder.orderCode}-${safeSlug.slice(0, 8).toUpperCase()}`;
+
+    const demoContent = [
+      '============================================================',
+      'PIXELMART - VERIFIED DIGITAL PRODUCT DEMO PACKAGE',
+      '============================================================',
+      `Product Name   : ${item?.name || 'Digital Product'}`,
+      `Category       : ${item?.category || 'Digital Asset'}`,
+      `File Type      : ${item?.fileType || 'ZIP'}`,
+      `File Size      : ${item?.fileSize || 'N/A'}`,
+      `Seller         : ${item?.sellerName || 'PixelMart Creator'}`,
+      '------------------------------------------------------------',
+      `Order ID       : ${paidOrder.orderCode}`,
+      `Buyer          : ${req.user.name} (${req.user.email})`,
+      `License Key    : ${licenseKey}`,
+      `Downloaded At  : ${new Date().toISOString()}`,
+      `Demo Asset URL : https://pixelmart-pro.vercel.app/downloads/${safeSlug}`,
+      '============================================================',
+      'Thank you for purchasing on PixelMart!',
+      '',
+    ].join('\n');
+
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${safeSlug}-pixelmart-demo.txt"`
+    );
+    return res.status(200).send(demoContent);
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to prepare product download.',
+      error: error.message,
+    });
+  }
+});
+
+// List all reviews submitted by the logged-in Buyer
+router.get('/reviews', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const buyerId = req.user.id;
+
+    const reviews = await db
+      .collection('reviews')
+      .find({ buyerId })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    // Enrich reviews with latest product thumbnail and category
+    const objectIds = reviews
+      .map((r) => r.productId)
+      .filter((id) => ObjectId.isValid(id))
+      .map((id) => new ObjectId(id));
+
+    const products = objectIds.length
+      ? await db
+          .collection('products')
+          .find({ _id: { $in: objectIds } })
+          .project({ name: 1, slug: 1, category: 1, thumbnail: 1 })
+          .toArray()
+      : [];
+
+    const productMap = new Map(products.map((p) => [p._id.toString(), p]));
+
+    const enrichedReviews = reviews.map((rev) => {
+      const product = productMap.get(rev.productId);
+      return {
+        ...rev,
+        productName: product?.name || rev.productName || 'Digital Product',
+        productSlug: product?.slug || rev.productSlug || rev.productId,
+        productCategory: product?.category || 'Digital Asset',
+        productThumbnail: product?.thumbnail || null,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: enrichedReviews,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load your reviews.',
+      error: error.message,
+    });
+  }
+});
+
+// Submit Review for a Purchased Product
+router.post('/reviews', async (req, res) => {
+  try {
+    const { productId, rating, comment } = req.body || {};
+    const parsedRating = Number(rating);
+    const trimmedComment = typeof comment === 'string' ? comment.trim() : '';
+
+    if (!productId || typeof productId !== 'string') {
+      return res.status(400).json({
+        success: false,
+        message: 'Product ID is required.',
+      });
+    }
+
+    if (!Number.isInteger(parsedRating) || parsedRating < 1 || parsedRating > 5) {
+      return res.status(400).json({
+        success: false,
+        message: 'Rating must be an integer between 1 and 5.',
+      });
+    }
+
+    if (trimmedComment.length < 5 || trimmedComment.length > 500) {
+      return res.status(400).json({
+        success: false,
+        message: 'Review comment must be between 5 and 500 characters.',
+      });
+    }
+
+    const db = await connectDB();
+    const buyerId = req.user.id;
+
+    // Verify buyer has a paid order containing this product
+    const paidOrder = await db.collection('orders').findOne({
+      buyerId,
+      paymentStatus: 'Paid',
+      'items.productId': productId,
+    });
+
+    if (!paidOrder) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only verified purchasers can review this product.',
+      });
+    }
+
+    const orderedItem = paidOrder.items.find((i) => i.productId === productId);
+    if (orderedItem?.sellerId === buyerId) {
+      return res.status(403).json({
+        success: false,
+        message: 'Sellers cannot review their own products.',
+      });
+    }
+
+    // Prevent duplicate reviews for the same product by the same buyer
+    const existingReview = await db.collection('reviews').findOne({
+      buyerId,
+      productId,
+    });
+
+    if (existingReview) {
+      return res.status(409).json({
+        success: false,
+        message: 'You have already reviewed this product.',
+      });
+    }
+
+    const now = new Date();
+    const reviewDoc = {
+      productId,
+      productName: orderedItem?.name || 'Digital Product',
+      productSlug: orderedItem?.slug || productId,
+      buyerId,
+      reviewerName: req.user.name,
+      rating: parsedRating,
+      comment: trimmedComment,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const insertRes = await db.collection('reviews').insertOne(reviewDoc);
+    await syncProductRating(db, productId);
+
+    return res.status(201).json({
+      success: true,
+      message: 'Review submitted successfully.',
+      data: {
+        _id: insertRes.insertedId,
+        ...reviewDoc,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to submit review.',
+      error: error.message,
+    });
+  }
+});
+
+// Update Buyer's own review and recalculate product rating
+router.patch('/reviews/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid review ID.',
+      });
+    }
+
+    const { rating, comment } = req.body || {};
+    const parsedRating = Number(rating);
+    const trimmedComment = typeof comment === 'string' ? comment.trim() : '';
+
+    if (!Number.isInteger(parsedRating) || parsedRating < 1 || parsedRating > 5) {
+      return res.status(400).json({
+        success: false,
+        message: 'Rating must be an integer between 1 and 5.',
+      });
+    }
+
+    if (trimmedComment.length < 5 || trimmedComment.length > 500) {
+      return res.status(400).json({
+        success: false,
+        message: 'Review comment must be between 5 and 500 characters.',
+      });
+    }
+
+    const db = await connectDB();
+    const reviewId = new ObjectId(id);
+    const existing = await db.collection('reviews').findOne({
+      _id: reviewId,
+      buyerId: req.user.id,
+    });
+
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: 'Review not found or you do not have permission to edit it.',
+      });
+    }
+
+    const updatedAt = new Date();
+    await db.collection('reviews').updateOne(
+      { _id: reviewId, buyerId: req.user.id },
+      { $set: { rating: parsedRating, comment: trimmedComment, updatedAt } }
+    );
+
+    await syncProductRating(db, existing.productId);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Review updated successfully.',
+      data: {
+        ...existing,
+        rating: parsedRating,
+        comment: trimmedComment,
+        updatedAt,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update review.',
+      error: error.message,
+    });
+  }
+});
+
+// Delete Buyer's own review and recalculate product rating
+router.delete('/reviews/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid review ID.',
+      });
+    }
+
+    const db = await connectDB();
+    const reviewId = new ObjectId(id);
+    const existing = await db.collection('reviews').findOne({
+      _id: reviewId,
+      buyerId: req.user.id,
+    });
+
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: 'Review not found or you do not have permission to delete it.',
+      });
+    }
+
+    await db.collection('reviews').deleteOne({
+      _id: reviewId,
+      buyerId: req.user.id,
+    });
+
+    await syncProductRating(db, existing.productId);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Review deleted successfully.',
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to delete review.',
       error: error.message,
     });
   }
