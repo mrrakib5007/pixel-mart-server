@@ -675,4 +675,484 @@ router.patch('/seller-applications/:id', async (req, res) => {
   }
 });
 
+// Recalculate product rating and totalReviews after review moderation
+async function syncProductRating(db, productId) {
+  const stats = await db
+    .collection('reviews')
+    .aggregate([
+      { $match: { productId } },
+      {
+        $group: {
+          _id: '$productId',
+          avgRating: { $avg: '$rating' },
+          totalReviews: { $sum: 1 },
+        },
+      },
+    ])
+    .toArray();
+
+  const avgRating = stats[0]?.avgRating
+    ? Number(stats[0].avgRating.toFixed(1))
+    : 0;
+  const totalReviews = stats[0]?.totalReviews || 0;
+
+  if (ObjectId.isValid(productId)) {
+    await db.collection('products').updateOne(
+      { _id: new ObjectId(productId) },
+      { $set: { rating: avgRating, totalReviews, updatedAt: new Date() } }
+    );
+  }
+}
+
+// Admin Product Management List API (all statuses)
+router.get('/products', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const statusFilter =
+      typeof req.query.status === 'string' ? req.query.status.trim() : 'All';
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(25, Math.max(1, parseInt(req.query.limit, 10) || 10));
+
+    const query = {};
+    if (
+      statusFilter &&
+      statusFilter !== 'All' &&
+      ['Pending', 'Approved', 'Rejected', 'Archived'].includes(statusFilter)
+    ) {
+      query.status = statusFilter;
+    }
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      query.$or = [
+        { name: { $regex: escaped, $options: 'i' } },
+        { sellerName: { $regex: escaped, $options: 'i' } },
+        { category: { $regex: escaped, $options: 'i' } },
+      ];
+    }
+
+    const [products, total, statusAgg] = await Promise.all([
+      db
+        .collection('products')
+        .find(query)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+      db.collection('products').countDocuments(query),
+      db
+        .collection('products')
+        .aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }])
+        .toArray(),
+    ]);
+
+    const counts = { All: 0, Pending: 0, Approved: 0, Rejected: 0, Archived: 0 };
+    for (const row of statusAgg) {
+      if (row._id && counts[row._id] !== undefined) {
+        counts[row._id] = row.count;
+      }
+      counts.All += row.count;
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        products,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        counts,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load products.',
+      error: error.message,
+    });
+  }
+});
+
+// Admin Approve, Reject (requires reason), Archive, or Restore Product
+router.patch('/products/:id/status', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { action, rejectionReason } = req.body || {};
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid product ID.',
+      });
+    }
+
+    if (!['Approve', 'Reject', 'Archive', 'Restore'].includes(action)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid action. Allowed: Approve, Reject, Archive, Restore.',
+      });
+    }
+
+    const trimmedReason =
+      typeof rejectionReason === 'string' ? rejectionReason.trim() : '';
+    if (action === 'Reject' && trimmedReason.length < 5) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a clear rejection reason (at least 5 characters).',
+      });
+    }
+
+    const db = await connectDB();
+    const productId = new ObjectId(id);
+    const existing = await db.collection('products').findOne({ _id: productId });
+
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: 'Product not found.',
+      });
+    }
+
+    const nextStatus =
+      action === 'Approve' || action === 'Restore'
+        ? 'Approved'
+        : action === 'Reject'
+        ? 'Rejected'
+        : 'Archived';
+
+    await db.collection('products').updateOne(
+      { _id: productId },
+      {
+        $set: {
+          status: nextStatus,
+          rejectionReason: action === 'Reject' ? trimmedReason : null,
+          moderatedBy: req.user.id,
+          updatedAt: new Date(),
+        },
+      }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: `Product status updated to ${nextStatus}.`,
+      data: { id, status: nextStatus },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update product status.',
+      error: error.message,
+    });
+  }
+});
+
+// Admin Delete Product
+router.delete('/products/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid product ID.',
+      });
+    }
+
+    const db = await connectDB();
+    const result = await db
+      .collection('products')
+      .deleteOne({ _id: new ObjectId(id) });
+
+    if (result.deletedCount === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Product not found.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Product deleted successfully.',
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to delete product.',
+      error: error.message,
+    });
+  }
+});
+
+// Admin Order Management List API (read-only; never manually marks unpaid orders Paid)
+router.get('/orders', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const statusFilter =
+      typeof req.query.status === 'string' ? req.query.status.trim() : 'All';
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(25, Math.max(1, parseInt(req.query.limit, 10) || 10));
+
+    const query = {};
+    if (
+      statusFilter &&
+      statusFilter !== 'All' &&
+      ['Paid', 'Pending', 'Failed', 'Cancelled'].includes(statusFilter)
+    ) {
+      query.paymentStatus = statusFilter;
+    }
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      query.$or = [
+        { orderCode: { $regex: escaped, $options: 'i' } },
+        { buyerEmail: { $regex: escaped, $options: 'i' } },
+        { buyerName: { $regex: escaped, $options: 'i' } },
+      ];
+    }
+
+    const [orders, total, statusAgg] = await Promise.all([
+      db
+        .collection('orders')
+        .find(query)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+      db.collection('orders').countDocuments(query),
+      db
+        .collection('orders')
+        .aggregate([{ $group: { _id: '$paymentStatus', count: { $sum: 1 } } }])
+        .toArray(),
+    ]);
+
+    const counts = { All: 0, Paid: 0, Pending: 0, Failed: 0, Cancelled: 0 };
+    for (const row of statusAgg) {
+      if (row._id && counts[row._id] !== undefined) {
+        counts[row._id] = row.count;
+      }
+      counts.All += row.count;
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        orders,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        counts,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load orders.',
+      error: error.message,
+    });
+  }
+});
+
+// Admin Payment Management List API (safe gateway audit fields only)
+router.get('/payments', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const statusFilter =
+      typeof req.query.status === 'string' ? req.query.status.trim() : 'All';
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(25, Math.max(1, parseInt(req.query.limit, 10) || 10));
+
+    const query = {};
+    if (
+      statusFilter &&
+      statusFilter !== 'All' &&
+      ['Paid', 'Pending', 'Failed', 'Cancelled'].includes(statusFilter)
+    ) {
+      query.status = statusFilter;
+    }
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      query.$or = [
+        { transactionId: { $regex: escaped, $options: 'i' } },
+        { orderCode: { $regex: escaped, $options: 'i' } },
+        { buyerEmail: { $regex: escaped, $options: 'i' } },
+      ];
+    }
+
+    const [payments, total, statusAgg] = await Promise.all([
+      db
+        .collection('payments')
+        .find(query, {
+          projection: {
+            _id: 1,
+            transactionId: 1,
+            orderId: 1,
+            orderCode: 1,
+            buyerId: 1,
+            buyerName: 1,
+            buyerEmail: 1,
+            gateway: 1,
+            amount: 1,
+            currency: 1,
+            status: 1,
+            gatewayStatus: 1,
+            validatedAt: 1,
+            createdAt: 1,
+          },
+        })
+        .sort({ validatedAt: -1, createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+      db.collection('payments').countDocuments(query),
+      db
+        .collection('payments')
+        .aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }])
+        .toArray(),
+    ]);
+
+    const counts = { All: 0, Paid: 0, Pending: 0, Failed: 0, Cancelled: 0 };
+    for (const row of statusAgg) {
+      if (row._id && counts[row._id] !== undefined) {
+        counts[row._id] = row.count;
+      }
+      counts.All += row.count;
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        payments,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        counts,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load payment records.',
+      error: error.message,
+    });
+  }
+});
+
+// Admin Review Management List API
+router.get('/reviews', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const ratingFilter = parseInt(req.query.rating, 10);
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(25, Math.max(1, parseInt(req.query.limit, 10) || 10));
+
+    const query = {};
+    if (!Number.isNaN(ratingFilter) && ratingFilter >= 1 && ratingFilter <= 5) {
+      query.rating = ratingFilter;
+    }
+    if (search) {
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      query.$or = [
+        { reviewerName: { $regex: escaped, $options: 'i' } },
+        { productName: { $regex: escaped, $options: 'i' } },
+        { comment: { $regex: escaped, $options: 'i' } },
+      ];
+    }
+
+    const [reviews, total] = await Promise.all([
+      db
+        .collection('reviews')
+        .find(query)
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+      db.collection('reviews').countDocuments(query),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        reviews,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load customer reviews.',
+      error: error.message,
+    });
+  }
+});
+
+// Admin Remove Violating Review (requires moderation reason + recalculates rating)
+router.delete('/reviews/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { moderationReason } = req.body || {};
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid review ID.',
+      });
+    }
+
+    const trimmedReason =
+      typeof moderationReason === 'string' ? moderationReason.trim() : '';
+    if (trimmedReason.length < 5) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a moderation reason (at least 5 characters).',
+      });
+    }
+
+    const db = await connectDB();
+    const reviewId = new ObjectId(id);
+    const existing = await db.collection('reviews').findOne({ _id: reviewId });
+
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: 'Review not found.',
+      });
+    }
+
+    await Promise.all([
+      db.collection('reviews').deleteOne({ _id: reviewId }),
+      db.collection('reviewModerationLogs').insertOne({
+        reviewId: existing._id.toString(),
+        productId: existing.productId,
+        productName: existing.productName,
+        reviewerName: existing.reviewerName,
+        rating: existing.rating,
+        comment: existing.comment,
+        moderationReason: trimmedReason,
+        moderatedBy: req.user.id,
+        moderatedAt: new Date(),
+      }),
+    ]);
+
+    await syncProductRating(db, existing.productId);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Review removed and moderation reason logged.',
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to remove review.',
+      error: error.message,
+    });
+  }
+});
+
 export default router;

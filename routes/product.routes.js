@@ -45,6 +45,88 @@ router.get('/featured', async (req, res) => {
   }
 });
 
+// Attach reviewer profile image and latest name from user collection
+async function attachReviewerImages(db, reviews) {
+  if (!reviews.length) return [];
+
+  const buyerIds = Array.from(
+    new Set(
+      reviews
+        .map((r) => r.buyerId)
+        .filter((id) => typeof id === 'string' && ObjectId.isValid(id))
+    )
+  ).map((id) => new ObjectId(id));
+
+  const users = buyerIds.length
+    ? await db
+        .collection('user')
+        .find({ _id: { $in: buyerIds } })
+        .project({ name: 1, image: 1 })
+        .toArray()
+    : [];
+
+  const userMap = new Map(users.map((u) => [u._id.toString(), u]));
+
+  return reviews.map((rev) => {
+    const userDoc = rev.buyerId ? userMap.get(rev.buyerId) : null;
+    return {
+      ...rev,
+      reviewerName: userDoc?.name || rev.reviewerName || 'Verified Buyer',
+      reviewerImage: userDoc?.image || null,
+    };
+  });
+}
+
+// Public Customer Reviews API (returns latest verified reviews for home page)
+router.get('/reviews', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const limit = Math.min(12, Math.max(4, parseInt(req.query.limit, 10) || 8));
+
+    const reviews = await db
+      .collection('reviews')
+      .find({})
+      .sort({ rating: -1, createdAt: -1 })
+      .limit(limit)
+      .project({
+        _id: 1,
+        buyerId: 1,
+        productId: 1,
+        productName: 1,
+        productSlug: 1,
+        reviewerName: 1,
+        rating: 1,
+        comment: 1,
+        createdAt: 1,
+      })
+      .toArray();
+
+    const enriched = await attachReviewerImages(db, reviews);
+
+    const data = enriched.map((rev) => ({
+      id: rev._id.toString(),
+      reviewerName: rev.reviewerName,
+      reviewerImage: rev.reviewerImage,
+      rating: Number(rev.rating || 5),
+      comment: rev.comment || '',
+      productName: rev.productName || 'Digital Product',
+      productSlug: rev.productSlug || rev.productId,
+      createdAt: rev.createdAt,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      data,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch customer reviews',
+      error: error.message,
+    });
+  }
+});
+
 // Product Categories & Counts API
 router.get('/categories', async (req, res) => {
   try {
@@ -418,11 +500,13 @@ router.get('/:id', async (req, res) => {
       });
     }
 
-    const reviews = await db
+    const rawReviews = await db
       .collection('reviews')
       .find({ productId: product._id.toString() })
       .sort({ createdAt: -1 })
       .toArray();
+
+    const reviews = await attachReviewerImages(db, rawReviews);
 
     return res.status(200).json({
       success: true,
