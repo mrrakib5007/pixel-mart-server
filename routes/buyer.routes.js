@@ -847,4 +847,140 @@ router.post('/seller-application', async (req, res) => {
   }
 });
 
+// Get logged-in Buyer's saved wishlist products (stored in user.wishlist)
+router.get('/wishlist', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const buyerQuery = ObjectId.isValid(req.user.id)
+      ? { _id: new ObjectId(req.user.id) }
+      : { email: req.user.email };
+
+    const userDoc = await db
+      .collection('user')
+      .findOne(buyerQuery, { projection: { wishlist: 1 } });
+
+    const wishlistIds = Array.isArray(userDoc?.wishlist)
+      ? userDoc.wishlist.filter((id) => typeof id === 'string' && ObjectId.isValid(id))
+      : [];
+
+    if (wishlistIds.length === 0) {
+      return res.status(200).json({
+        success: true,
+        data: { productIds: [], products: [] },
+      });
+    }
+
+    const products = await db
+      .collection('products')
+      .find({
+        _id: { $in: wishlistIds.map((id) => new ObjectId(id)) },
+        status: 'Approved',
+      })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        productIds: products.map((p) => p._id.toString()),
+        products,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load wishlist.',
+      error: error.message,
+    });
+  }
+});
+
+// Add an approved product to Buyer's wishlist (no duplicates)
+router.post('/wishlist', async (req, res) => {
+  try {
+    const { productId } = req.body || {};
+    const rawId = typeof productId === 'string' ? productId.trim() : '';
+
+    if (!rawId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Product ID is required.',
+      });
+    }
+
+    const db = await connectDB();
+    const productQuery = ObjectId.isValid(rawId)
+      ? { _id: new ObjectId(rawId), status: 'Approved' }
+      : { slug: rawId, status: 'Approved' };
+
+    const product = await db.collection('products').findOne(productQuery, {
+      projection: { _id: 1, name: 1 },
+    });
+
+    if (!product) {
+      return res.status(404).json({
+        success: false,
+        message: 'Approved product not found.',
+      });
+    }
+
+    const canonicalId = product._id.toString();
+    const buyerQuery = ObjectId.isValid(req.user.id)
+      ? { _id: new ObjectId(req.user.id) }
+      : { email: req.user.email };
+
+    await db.collection('user').updateOne(buyerQuery, {
+      $addToSet: { wishlist: canonicalId },
+      $set: { updatedAt: new Date() },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Added to wishlist.',
+      data: { productId: canonicalId },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update wishlist.',
+      error: error.message,
+    });
+  }
+});
+
+// Remove a product from Buyer's wishlist
+router.delete('/wishlist/:productId', async (req, res) => {
+  try {
+    const rawId = typeof req.params.productId === 'string' ? req.params.productId.trim() : '';
+    if (!rawId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Product ID is required.',
+      });
+    }
+
+    const db = await connectDB();
+    const buyerQuery = ObjectId.isValid(req.user.id)
+      ? { _id: new ObjectId(req.user.id) }
+      : { email: req.user.email };
+
+    await db.collection('user').updateOne(buyerQuery, {
+      $pull: { wishlist: rawId },
+      $set: { updatedAt: new Date() },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Removed from wishlist.',
+      data: { productId: rawId },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to remove from wishlist.',
+      error: error.message,
+    });
+  }
+});
+
 export default router;

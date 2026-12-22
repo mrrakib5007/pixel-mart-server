@@ -89,5 +89,24 @@ export async function fulfillStripeSession(db, session) {
     }
   }
 
+  // Record coupon usage on Admin coupon and Buyer usedCoupons array
+  if (existingOrder.couponCode) {
+    const usersCol = db.collection('user');
+    const buyerQuery = ObjectId.isValid(existingOrder.buyerId)
+      ? { _id: new ObjectId(existingOrder.buyerId) }
+      : { email: existingOrder.buyerEmail };
+
+    await Promise.all([
+      usersCol.updateOne(
+        { role: 'Admin', 'coupons.code': existingOrder.couponCode },
+        { $inc: { 'coupons.$.usedCount': 1 }, $set: { 'coupons.$.updatedAt': now } }
+      ),
+      usersCol.updateOne(buyerQuery, {
+        $addToSet: { usedCoupons: existingOrder.couponCode },
+        $set: { updatedAt: now },
+      }),
+    ]);
+  }
+
   return ordersCol.findOne({ _id: existingOrder._id });
 }

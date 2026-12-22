@@ -3,6 +3,7 @@ import { ObjectId } from 'mongodb';
 import { connectDB } from '../db/connectDB.js';
 import { verifyToken, verifyBuyer } from '../middleware/auth.middleware.js';
 import { getStripe } from '../utils/stripe.js';
+import { validateCouponForBuyer } from '../utils/coupon.js';
 
 const router = express.Router();
 
@@ -22,10 +23,153 @@ function getSafeClientOrigin(requestedOrigin) {
   return allowed[0];
 }
 
+// List active, non-expired coupons available to the logged-in Buyer
+router.get('/available-coupons', verifyToken, verifyBuyer, async (req, res) => {
+  try {
+    const db = await connectDB();
+    const now = new Date();
+
+    const buyerQuery = ObjectId.isValid(req.user.id)
+      ? { _id: new ObjectId(req.user.id) }
+      : { email: req.user.email };
+
+    const [admins, buyerDoc] = await Promise.all([
+      db
+        .collection('user')
+        .find({ role: 'Admin', coupons: { $exists: true, $ne: [] } })
+        .project({ coupons: 1 })
+        .toArray(),
+      db
+        .collection('user')
+        .findOne(buyerQuery, { projection: { usedCoupons: 1 } }),
+    ]);
+
+    const usedSet = new Set(
+      Array.isArray(buyerDoc?.usedCoupons) ? buyerDoc.usedCoupons : []
+    );
+
+    const available = admins
+      .flatMap((a) => (Array.isArray(a.coupons) ? a.coupons : []))
+      .filter((c) => {
+        if (!c?.isActive) return false;
+        if (c.expiresAt && new Date(c.expiresAt) <= now) return false;
+        if (typeof c.usageLimit === 'number' && c.usedCount >= c.usageLimit) {
+          return false;
+        }
+        if (usedSet.has(c.code)) return false;
+        return true;
+      })
+      .map((c) => ({
+        code: c.code,
+        discountType: c.discountType,
+        discountValue: c.discountValue,
+        minOrderAmount: c.minOrderAmount || 0,
+        expiresAt: c.expiresAt,
+      }));
+
+    return res.status(200).json({
+      success: true,
+      data: available,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load available coupons.',
+      error: error.message,
+    });
+  }
+});
+
+// Validate coupon code during checkout
+router.post('/validate-coupon', verifyToken, verifyBuyer, async (req, res) => {
+  try {
+    const { code, productIds } = req.body || {};
+    if (!Array.isArray(productIds) || productIds.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Your cart is empty.',
+      });
+    }
+
+    const uniqueIds = Array.from(
+      new Set(productIds.map((id) => String(id).trim()).filter(Boolean))
+    ).slice(0, 20);
+
+    const objectIds = [];
+    const slugs = [];
+    for (const id of uniqueIds) {
+      if (ObjectId.isValid(id)) {
+        objectIds.push(new ObjectId(id));
+      } else {
+        slugs.push(id);
+      }
+    }
+
+    const db = await connectDB();
+    const products = await db
+      .collection('products')
+      .find({
+        status: 'Approved',
+        $or: [
+          ...(objectIds.length > 0 ? [{ _id: { $in: objectIds } }] : []),
+          ...(slugs.length > 0 ? [{ slug: { $in: slugs } }] : []),
+        ],
+      })
+      .toArray();
+
+    if (products.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'No valid approved products found.',
+      });
+    }
+
+    const orderTotal = products.reduce((sum, p) => {
+      const reg = Number(p.price) || 0;
+      const hasDisc =
+        typeof p.discountPrice === 'number' &&
+        p.discountPrice > 0 &&
+        p.discountPrice < reg;
+      return sum + (hasDisc ? p.discountPrice : reg);
+    }, 0);
+
+    const result = await validateCouponForBuyer({
+      db,
+      buyerId: req.user.id,
+      buyerEmail: req.user.email,
+      code,
+      orderTotal: Number(orderTotal.toFixed(2)),
+    });
+
+    if (!result.valid) {
+      return res.status(400).json({
+        success: false,
+        message: result.message,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Coupon ${result.code} applied!`,
+      data: {
+        code: result.code,
+        couponDiscount: result.couponDiscount,
+        finalAmount: result.finalAmount,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to validate coupon.',
+      error: error.message,
+    });
+  }
+});
+
 // Create pending order and Stripe Checkout Session
 router.post('/checkout', verifyToken, verifyBuyer, async (req, res) => {
   try {
-    const { productIds, clientOrigin } = req.body || {};
+    const { productIds, clientOrigin, couponCode } = req.body || {};
 
     if (!Array.isArray(productIds) || productIds.length === 0) {
       return res.status(400).json({
@@ -105,9 +249,36 @@ router.post('/checkout', verifyToken, verifyBuyer, async (req, res) => {
       };
     });
 
-    const discountAmount = Math.max(0, Number((subtotal - finalAmount).toFixed(2)));
+    const productDiscount = Math.max(
+      0,
+      Number((subtotal - finalAmount).toFixed(2))
+    );
     subtotal = Number(subtotal.toFixed(2));
     finalAmount = Number(finalAmount.toFixed(2));
+
+    let appliedCouponCode = null;
+    let couponDiscount = 0;
+
+    if (typeof couponCode === 'string' && couponCode.trim()) {
+      const couponCheck = await validateCouponForBuyer({
+        db,
+        buyerId: req.user.id,
+        buyerEmail: req.user.email,
+        code: couponCode,
+        orderTotal: finalAmount,
+      });
+      if (!couponCheck.valid) {
+        return res.status(400).json({
+          success: false,
+          message: couponCheck.message,
+        });
+      }
+      appliedCouponCode = couponCheck.code;
+      couponDiscount = couponCheck.couponDiscount;
+      finalAmount = couponCheck.finalAmount;
+    }
+
+    const discountAmount = Number((productDiscount + couponDiscount).toFixed(2));
 
     const now = new Date();
     const orderCode = `PM-${Date.now().toString(36).toUpperCase()}`;
@@ -120,6 +291,8 @@ router.post('/checkout', verifyToken, verifyBuyer, async (req, res) => {
       items: orderItems,
       subtotal,
       discountAmount,
+      couponCode: appliedCouponCode,
+      couponDiscount,
       finalAmount,
       paymentGateway: 'Stripe',
       paymentStatus: 'Pending',
@@ -134,9 +307,21 @@ router.post('/checkout', verifyToken, verifyBuyer, async (req, res) => {
     const origin = getSafeClientOrigin(clientOrigin);
     const stripe = getStripe();
 
+    let stripeDiscounts;
+    if (appliedCouponCode && couponDiscount > 0) {
+      const stripeCoupon = await stripe.coupons.create({
+        amount_off: Math.round(couponDiscount * 100),
+        currency: 'usd',
+        duration: 'once',
+        name: `Coupon ${appliedCouponCode}`,
+      });
+      stripeDiscounts = [{ coupon: stripeCoupon.id }];
+    }
+
     const session = await stripe.checkout.sessions.create({
       mode: 'payment',
       customer_email: req.user.email,
+      ...(stripeDiscounts ? { discounts: stripeDiscounts } : {}),
       line_items: orderItems.map((item) => ({
         price_data: {
           currency: 'usd',

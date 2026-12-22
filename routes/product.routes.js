@@ -29,7 +29,7 @@ router.get('/featured', async (req, res) => {
       .collection('products')
       .find({ status: 'Approved' })
       .sort({ totalSales: -1, createdAt: -1 })
-      .limit(8)
+      .limit(6)
       .toArray();
 
     return res.status(200).json({

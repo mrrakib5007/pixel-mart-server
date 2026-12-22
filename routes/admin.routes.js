@@ -1312,4 +1312,221 @@ router.delete('/messages/:id', async (req, res) => {
   }
 });
 
+// List all embedded platform coupons across Admin documents
+router.get('/coupons', async (req, res) => {
+  try {
+    const db = await connectDB();
+    const admins = await db
+      .collection('user')
+      .find({ role: 'Admin', coupons: { $exists: true, $ne: [] } })
+      .project({ coupons: 1 })
+      .toArray();
+
+    const coupons = admins
+      .flatMap((a) => (Array.isArray(a.coupons) ? a.coupons : []))
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+
+    return res.status(200).json({
+      success: true,
+      data: coupons,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load coupons.',
+      error: error.message,
+    });
+  }
+});
+
+// Create a new coupon embedded on the Admin user document
+router.post('/coupons', async (req, res) => {
+  try {
+    const {
+      code,
+      discountType,
+      discountValue,
+      minOrderAmount,
+      maxDiscountAmount,
+      usageLimit,
+      expiresAt,
+    } = req.body || {};
+
+    const cleanCode =
+      typeof code === 'string' ? code.trim().toUpperCase() : '';
+    if (!/^[A-Z0-9_-]{3,24}$/.test(cleanCode)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Coupon code must be 3 to 24 alphanumeric characters.',
+      });
+    }
+
+    if (discountType !== 'percent' && discountType !== 'fixed') {
+      return res.status(400).json({
+        success: false,
+        message: 'Discount type must be percent or fixed.',
+      });
+    }
+
+    const numericValue = Number(discountValue);
+    if (
+      !Number.isFinite(numericValue) ||
+      numericValue <= 0 ||
+      (discountType === 'percent' && numericValue > 90)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          discountType === 'percent'
+            ? 'Percentage discount must be between 1 and 90.'
+            : 'Fixed discount must be greater than 0.',
+      });
+    }
+
+    const numericLimit = Number.parseInt(String(usageLimit || '0'), 10);
+    if (!Number.isFinite(numericLimit) || numericLimit < 1) {
+      return res.status(400).json({
+        success: false,
+        message: 'Usage limit must be at least 1.',
+      });
+    }
+
+    const expiryDate = new Date(expiresAt);
+    if (Number.isNaN(expiryDate.getTime()) || expiryDate <= new Date()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Expiry date must be a valid future date.',
+      });
+    }
+
+    const db = await connectDB();
+    const duplicate = await db.collection('user').findOne({
+      role: 'Admin',
+      'coupons.code': cleanCode,
+    });
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        message: 'A coupon with this code already exists.',
+      });
+    }
+
+    const now = new Date();
+    const couponDoc = {
+      _id: new ObjectId().toString(),
+      code: cleanCode,
+      discountType,
+      discountValue: Number(numericValue.toFixed(2)),
+      minOrderAmount: Math.max(0, Number(minOrderAmount) || 0),
+      maxDiscountAmount:
+        maxDiscountAmount !== undefined &&
+        maxDiscountAmount !== null &&
+        maxDiscountAmount !== ''
+          ? Math.max(0, Number(maxDiscountAmount) || 0)
+          : null,
+      usageLimit: numericLimit,
+      usedCount: 0,
+      expiresAt: expiryDate,
+      isActive: true,
+      createdBy: req.user.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const adminQuery = ObjectId.isValid(req.user.id)
+      ? { _id: new ObjectId(req.user.id) }
+      : { email: req.user.email };
+
+    await db.collection('user').updateOne(adminQuery, {
+      $push: { coupons: couponDoc },
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: `Coupon ${cleanCode} created.`,
+      data: couponDoc,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to create coupon.',
+      error: error.message,
+    });
+  }
+});
+
+// Toggle coupon active status
+router.patch('/coupons/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { isActive } = req.body || {};
+
+    if (typeof isActive !== 'boolean') {
+      return res.status(400).json({
+        success: false,
+        message: 'isActive boolean is required.',
+      });
+    }
+
+    const db = await connectDB();
+    const result = await db.collection('user').updateOne(
+      { role: 'Admin', 'coupons._id': id },
+      {
+        $set: {
+          'coupons.$.isActive': isActive,
+          'coupons.$.updatedAt': new Date(),
+        },
+      }
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Coupon not found.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Coupon ${isActive ? 'activated' : 'paused'}.`,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update coupon.',
+      error: error.message,
+    });
+  }
+});
+
+// Delete a coupon
+router.delete('/coupons/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const db = await connectDB();
+    const result = await db.collection('user').updateOne(
+      { role: 'Admin', 'coupons._id': id },
+      { $pull: { coupons: { _id: id } } }
+    );
+
+    if (result.modifiedCount === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Coupon not found.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Coupon deleted.',
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to delete coupon.',
+      error: error.message,
+    });
+  }
+});
+
 export default router;
