@@ -21,7 +21,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 148,
+    totalSales: 0,
   },
   {
     name: 'ChatGPT Plus & GPT-4o Pro Subscription (1 Year)',
@@ -42,7 +42,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 230,
+    totalSales: 0,
   },
   {
     name: 'Claude Pro AI Coding & Writing Suite',
@@ -63,7 +63,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 175,
+    totalSales: 0,
   },
   {
     name: 'Midjourney & AI Image Studio Pass',
@@ -84,7 +84,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 112,
+    totalSales: 0,
   },
   {
     name: 'Adobe Creative Cloud All Apps License (1 Year)',
@@ -105,7 +105,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 204,
+    totalSales: 0,
   },
   {
     name: 'Wondershare Filmora Premium Video Editor License',
@@ -126,7 +126,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 164,
+    totalSales: 0,
   },
   {
     name: 'CapCut Pro Desktop & Mobile Creator Pass',
@@ -147,7 +147,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 189,
+    totalSales: 0,
   },
   {
     name: 'NordVPN Premium 1-Year Multi-Device Key',
@@ -168,7 +168,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 196,
+    totalSales: 0,
   },
   {
     name: 'ExpressVPN High-Speed Global Subscription',
@@ -189,7 +189,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 121,
+    totalSales: 0,
   },
   {
     name: 'Kaspersky Total Security Antivirus (1 Year)',
@@ -210,7 +210,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 158,
+    totalSales: 0,
   },
   {
     name: 'Bitdefender GravityZone Antivirus Suite',
@@ -231,7 +231,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 98,
+    totalSales: 0,
   },
   {
     name: 'Canva Pro Team & Brand Kit Subscription',
@@ -252,7 +252,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 215,
+    totalSales: 0,
   },
   {
     name: 'SaaSify Next.js 16 & Tailwind Starter Template',
@@ -273,7 +273,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 142,
+    totalSales: 0,
   },
   {
     name: 'Crestfolio Modern Agency & Portfolio Template',
@@ -294,7 +294,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 87,
+    totalSales: 0,
   },
   {
     name: 'FinFlow Complete Fintech Figma UI Kit',
@@ -315,7 +315,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 134,
+    totalSales: 0,
   },
   {
     name: 'Dashora Admin & Analytics Figma UI System',
@@ -336,7 +336,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 109,
+    totalSales: 0,
   },
   {
     name: 'Multi-Vendor Express & MongoDB REST API Kit',
@@ -357,7 +357,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 168,
+    totalSales: 0,
   },
   {
     name: 'NextShop Full-Stack E-Commerce Source Code',
@@ -378,7 +378,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 151,
+    totalSales: 0,
   },
   {
     name: 'PixelPack 180+ Vector & 3D E-Commerce Icons',
@@ -399,7 +399,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 127,
+    totalSales: 0,
   },
   {
     name: 'Production Full-Stack Architecture & UI Guide (PDF)',
@@ -420,7 +420,7 @@ export const SEED_PRODUCTS = [
     rating: 0,
     totalReviews: 0,
     likes: 0,
-    totalSales: 118,
+    totalSales: 0,
   },
 ];
 
