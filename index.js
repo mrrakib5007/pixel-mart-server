@@ -8,6 +8,8 @@ import { getAuth } from './utils/auth.js';
 import healthRoutes from './routes/health.routes.js';
 import productRoutes from './routes/product.routes.js';
 import uploadRoutes from './routes/upload.routes.js';
+import orderRoutes from './routes/order.routes.js';
+import paymentRoutes, { stripeWebhookHandler } from './routes/payment.routes.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -44,6 +46,13 @@ app.all('/api/auth/*splat', async (req, res, next) => {
   }
 });
 
+// Stripe webhook requires raw request body before express.json
+app.post(
+  '/api/payments/webhook',
+  express.raw({ type: 'application/json' }),
+  stripeWebhookHandler
+);
+
 app.use(express.json());
 
 // Root route
@@ -58,6 +67,8 @@ app.get('/', (req, res) => {
 app.use('/api/health', healthRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/upload', uploadRoutes);
+app.use('/api/orders', orderRoutes);
+app.use('/api/payments', paymentRoutes);
 
 async function startServer() {
   try {
